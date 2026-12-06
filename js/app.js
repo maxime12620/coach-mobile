@@ -201,7 +201,9 @@ function entete() {
   const ap = E.actions.filter(a => a.type !== 'sync_request' && a.etat === 'a_envoyer').length;
   const pt = E.partage ? new Date(E.partage) : null;
   const part = ap ? `${ap} saisie${ap > 1 ? 's' : ''} à partager` : pt && !isNaN(pt) ? 'tout est partagé ' + quand(pt) : '';
-  const info = [dem ? 'synchro demandée au PC' : gs && !isNaN(gs) ? 'Garmin lu ' + quand(gs) : '', part].filter(Boolean).join(' · ');
+  // téléphone configuré avant les dossiers (06/12/2026) : proposer de renseigner l'identifiant
+  const sansId = E.cfg && !DEMO && !E.cfg.identifiant ? 'identifiant à renseigner (réglages)' : '';
+  const info = [dem ? 'synchro demandée au PC' : gs && !isNaN(gs) ? 'Garmin lu ' + quand(gs) : '', part, sansId].filter(Boolean).join(' · ');
   $('msg').textContent = E.occupe ? 'Synchronisation…' : [E.msg, info].filter(Boolean).join(' · ');
   $('msg').classList.toggle('err', E.msgErr && !E.occupe);
   $('sync').disabled = E.occupe || !E.cfg;
@@ -747,12 +749,14 @@ async function envoyerRetour() {
 
 // ---------- réglages / premier lancement ----------
 function ecranReglages() {
-  const c0 = E.cfg || (DEMO ? { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo' } : { owner: Q.get('owner') || '', repo: Q.get('repo') || '' });
+  const c0 = E.cfg || (DEMO ? { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo', identifiant: '' } : { owner: Q.get('owner') || '', repo: Q.get('repo') || '', identifiant: Q.get('identifiant') || '' });
   return `<div class="accueil"><h1>${E.cfg ? 'Réglages' : 'Premier lancement'}</h1>` +
     '<p class="m">Le jeton et la phrase secrète restent sur ce téléphone. La phrase n’est jamais envoyée.</p>' +
     '<form class="fm" id="f-cfg" autocomplete="off">' +
     `<label for="f-owner">Propriétaire GitHub</label><input type="text" id="f-owner" value="${esc(c0.owner || '')}" autocapitalize="off" spellcheck="false">` +
     `<label for="f-repo">Dépôt de données (privé)</label><input type="text" id="f-repo" value="${esc(c0.repo || 'coach-donnees')}" autocapitalize="off" spellcheck="false">` +
+    `<label for="f-id">Identifiant (dossier du profil dans le dépôt, ex. maxime)</label><input type="text" id="f-id" value="${esc(c0.identifiant || '')}" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="vide : ancien emplacement (racine)">` +
+    (E.cfg && !E.cfg.identifiant && !DEMO ? '<p class="m">Ce téléphone lit encore la racine du dépôt (ancien emplacement). Renseigner l’identifiant du profil puis « Tester et enregistrer ».</p>' : '') +
     `<label for="f-token">Jeton GitHub (fine-grained, Contents lecture et écriture sur ce dépôt seul)</label><input type="password" id="f-token" value="${esc(c0.token || '')}" autocapitalize="off" spellcheck="false">` +
     `<label for="f-phrase">Phrase secrète</label><input type="password" id="f-phrase" value="${esc(c0.phrase || '')}" autocapitalize="off" spellcheck="false">` +
     '<div class="act"><button class="bt2 pri" type="button" data-act="cfg-test">Tester et enregistrer</button>' + (E.cfg ? '<button class="bt2" type="button" data-act="cfg-retour">Retour</button>' : '') + '</div>' +
@@ -763,10 +767,11 @@ function ecranReglages() {
 
 async function testerEtEnregistrer() {
   const v = id => $(id).value.trim();
-  const cfg = { owner: v('f-owner'), repo: v('f-repo') || 'coach-donnees', token: v('f-token'), phrase: $('f-phrase').value };
+  const cfg = { owner: v('f-owner'), repo: v('f-repo') || 'coach-donnees', identifiant: PF.normaliserIdentifiant($('f-id').value), token: v('f-token'), phrase: $('f-phrase').value };
   const res = $('cfg-res'), dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'ok3' : 'ko'); };
-  if (!cfg.owner || !cfg.token || !cfg.phrase) return dire('Remplir les quatre champs.');
+  if (!cfg.owner || !cfg.token || !cfg.phrase) return dire('Remplir le propriétaire, le jeton et la phrase secrète.');
   if (!/^[A-Za-z0-9-]+$/.test(cfg.owner) || !/^[A-Za-z0-9._-]+$/.test(cfg.repo)) return dire('Propriétaire ou dépôt invalide.');
+  if (!PF.identifiantValide(cfg.identifiant)) return dire('Identifiant invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
   dire('Test en cours…', true);
   const gh = client(cfg);
   let snap = null, etag = null;
@@ -782,14 +787,14 @@ async function testerEtEnregistrer() {
   } catch (e) {
     return dire(e instanceof C.ErreurDechiffrement ? 'Connexion réussie, mais déchiffrement impossible : phrase secrète incorrecte.' : e.message);
   }
-  const change = !E.cfg || E.cfg.phrase !== cfg.phrase || E.cfg.owner !== cfg.owner || E.cfg.repo !== cfg.repo;
+  const change = !E.cfg || E.cfg.phrase !== cfg.phrase || E.cfg.owner !== cfg.owner || E.cfg.repo !== cfg.repo || (E.cfg.identifiant || '') !== cfg.identifiant;
   E.cfg = cfg; E.gh = gh;
   await store.ecrire('cfg', cfg);
   PF.demanderPersistance();  // saisies en attente gardées même si l'espace manque (pas d'attente)
   if (snap || change) { E.snap = snap; E.etag = etag; await store.ecrire('snap', snap); await store.ecrire('etag', etag); }
   if (E.snap) traiterAcks();
   E.reglages = false;
-  message(snap ? 'Connexion et déchiffrement réussis' : 'Connexion réussie · aucun instantané publié pour l’instant', !snap);
+  message(snap ? 'Connexion et déchiffrement réussis' + (PF.prenomDe(snap) ? ' · profil ' + PF.prenomDe(snap) : '') : 'Connexion réussie · aucun instantané publié pour l’instant' + (cfg.identifiant ? ' dans ' + cfg.identifiant + '/' : ''), !snap);
   modele(); rendre();
 }
 

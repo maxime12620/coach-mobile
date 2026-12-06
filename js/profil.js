@@ -40,3 +40,25 @@ export function manques(g = globalThis) {
   if (typeof g.TextEncoder !== 'function') m.push('encodage de texte (TextEncoder)');
   return m;
 }
+
+// Dossier du profil dans le dépôt de données (décision du 06/12/2026) : un seul dépôt coach-donnees pour tous les
+// profils, un dossier par identifiant (ex. « maxime/instantane.json », « maxime/actions/… »). Sans identifiant :
+// racine du dépôt, ancien emplacement (téléphone configuré avant les dossiers), gardé par le PC en compatibilité.
+const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** Identifiant saisi, normalisé (minuscules, sans espaces ni barres) ; '' si vide. */
+export function normaliserIdentifiant(v) {
+  return String(v == null ? '' : v).trim().toLowerCase().replace(/^\/+|\/+$/g, '');
+}
+
+/** Vrai si l'identifiant est vide (racine) ou valide (minuscules, chiffres, tirets, commence par une lettre). */
+export function identifiantValide(v) {
+  return v === '' || ID_RE.test(v);
+}
+
+/** Chemin d'un fichier du profil dans le dépôt : « <identifiant>/<chemin> », ou « <chemin> » sans identifiant. */
+export function cheminProfil(identifiant, chemin) {
+  const d = normaliserIdentifiant(identifiant);
+  if (d && !ID_RE.test(d)) throw new Error('Identifiant invalide');
+  return (d ? d + '/' : '') + chemin;
+}

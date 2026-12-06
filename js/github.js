@@ -1,5 +1,6 @@
 // Accès au dépôt privé de données via l'API REST GitHub (contents API).
 import { appliquerSaisie } from './alim.js';
+import { cheminProfil } from './profil.js';
 // Deux implémentations au même format : réelle (fetch vers api.github.com) et démo (fichiers locaux, actions en mémoire).
 
 const API = 'https://api.github.com';
@@ -33,8 +34,10 @@ async function erreur(r, quoi) {
   return new ErreurGitHub(`GitHub a répondu ${r.status} (${quoi})`, r.status);
 }
 
-export function reel({ owner, repo, token }) {
+// identifiant : dossier du profil dans le dépôt (06/12/2026) ; vide = racine (ancien emplacement).
+export function reel({ owner, repo, token, identifiant }) {
   const base = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const fichier = chemin => base + '/contents/' + cheminProfil(identifiant, chemin);
   const entetes = (accept) => ({
     Accept: accept || 'application/vnd.github+json',
     Authorization: 'Bearer ' + token,
@@ -61,14 +64,14 @@ export function reel({ owner, repo, token }) {
     async lireInstantane(etag) {
       const h = entetes('application/vnd.github.raw+json');
       if (etag) h['If-None-Match'] = etag;
-      const r = await appel(base + '/contents/instantane.json', { headers: h }, 'Instantané');
+      const r = await appel(fichier('instantane.json'), { headers: h }, 'Instantané');
       if (r.status === 304) return { inchange: true, etag, quota: quota(r) };
       if (!r.ok) throw await erreur(r, 'Instantané');
       return { texte: await r.text(), etag: r.headers.get('etag'), quota: quota(r) };
     },
     // Dépôt d'une action. Un fichier déjà présent (422) signifie qu'un envoi précédent a abouti.
     async deposerAction(id, texte) {
-      const r = await appel(base + '/contents/actions/' + encodeURIComponent(id) + '.json', {
+      const r = await appel(fichier('actions/' + encodeURIComponent(id) + '.json'), {
         method: 'PUT', headers: { ...entetes(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: 'action', content: b64utf8(texte) }),
       }, 'Action');
