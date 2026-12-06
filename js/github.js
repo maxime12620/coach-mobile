@@ -1,4 +1,5 @@
 // Accès au dépôt privé de données via l'API REST GitHub (contents API).
+import { appliquerSaisie } from './alim.js';
 // Deux implémentations au même format : réelle (fetch vers api.github.com) et démo (fichiers locaux, actions en mémoire).
 
 const API = 'https://api.github.com';
@@ -80,12 +81,12 @@ export function reel({ owner, repo, token }) {
 
 // Démo : l'instantané vient de demo/instantane.json ; un « PC simulé » traite les actions déposées
 // et publie un nouvel instantané (rechiffré) avec les accusés, à la synchronisation suivante.
-export function demo({ chiffrerJSON, dechiffrerJSON, phrase, horsLigne }) {
+export function demo({ chiffrerJSON, dechiffrerJSON, phrase, horsLigne, fichier = 'demo/instantane.json' }) {
   let courant = null, version = 0;
   const deposees = [];
   async function charger() {
     if (courant) return;
-    const r = await fetch('demo/instantane.json', { cache: 'no-store' });
+    const r = await fetch(fichier, { cache: 'no-store' });
     if (!r.ok) throw new ErreurGitHub('Instantané de démonstration introuvable', 404);
     courant = { texte: await r.text(), etag: '"demo-0"' };
   }
@@ -123,6 +124,7 @@ export function demo({ chiffrerJSON, dechiffrerJSON, phrase, horsLigne }) {
 }
 
 // Comportement du PC, simplifié, pour la démo seulement.
+let idDemo = 900000;  // ids des aliments ajoutés au PC simulé
 function appliquerDemo(snap, a, at) {
   const S = snap.sessions || [];
   const p = a.payload || {};
@@ -212,6 +214,15 @@ function appliquerDemo(snap, a, at) {
       if (t) Object.assign(t, { activity_id: x.id, compliance: 'done', realized: { activity_ids: [x.id], distance_m: x.distance_m, duration_s: x.duration_s, pace_s_km: x.pace_s_km, avg_hr: x.avg_hr } });
     }
     return ack('applied', p.reset ? 'Rattachement automatique rétabli' : p.session_id == null ? 'Activité laissée hors plan' : 'Activité rattachée');
+  }
+  if (a.type === 'meal_item' || a.type === 'water') {
+    const N = snap.nutrition;
+    if (!N || N.error) return ack('conflict', 'alimentation absente de l’instantané');
+    try {
+      const m = appliquerSaisie(N, a.type, p);
+      for (const d of N.days) for (const L of Object.values(d.meals)) for (const x of L) if (x.id == null) x.id = ++idDemo;
+      return ack('applied', m);
+    } catch (e) { return ack('conflict', e.message); }
   }
   if (a.type === 'app_feedback') return p.text ? ack('applied', 'Retour enregistré') : ack('conflict', 'retour vide');
   if (a.type === 'debrief_todo') {

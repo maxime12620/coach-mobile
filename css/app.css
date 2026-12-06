@@ -24,6 +24,7 @@ button{font:inherit;color:inherit}
 .haut{position:sticky;top:0;z-index:5;background:var(--fond);display:flex;align-items:center;gap:8px;padding:calc(8px + env(safe-area-inset-top)) 16px 8px;max-width:1240px;margin:0 auto}
 .etat{flex:1;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px}
 .etat b{color:var(--bleu);font-family:"Exo 2";white-space:nowrap}
+.pf{display:inline-block;padding:0 8px;border-radius:10px;background:var(--accent);color:var(--accent-t);font-family:"Exo 2";font-weight:700;font-size:12px;line-height:20px;white-space:nowrap;max-width:9em;overflow:hidden;text-overflow:ellipsis}
 .etat .m{width:100%;font-size:12px;line-height:1.25;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
 .etat .m.err{color:var(--rouge)}
 .engr{flex:none;border:1px solid var(--filet);background:var(--surface);border-radius:6px;width:36px;height:36px;padding:7px;cursor:pointer}
@@ -295,3 +296,64 @@ body.glisse,html:has(body.glisse){overflow-x:hidden}
 .retours{margin-top:24px;border-top:1px solid var(--filet);padding-top:12px}.retours h2{margin:0 0 4px}
 .retours .acts .n{font-size:12px;color:var(--clair);white-space:nowrap}
 .fm select{width:100%;min-height:44px;font:inherit;font-size:16px;border:1px solid var(--filet);border-radius:6px;padding:8px;background:var(--surface);color:var(--texte)}
+.mu-aj input[type=search]{width:100%;margin-bottom:6px;font:inherit;font-size:16px;border:1px solid var(--filet);border-radius:8px;padding:8px;background:var(--surface);color:var(--texte);min-height:44px;box-sizing:border-box}
+.mu-rir{flex:none;width:58px;font:inherit;font-size:14px;border:1px solid var(--filet);border-radius:8px;padding:0 2px;background:var(--surface);color:var(--clair);min-height:44px;height:44px}
+.mu-opt{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:14px}.mu-opt label{display:flex;align-items:center;gap:6px;min-height:44px}.mu-opt .bt2{min-height:44px;margin-left:auto}
+
+/* Alimentation (D78, parité téléphone) : anneau, jauges, eau, repas, tendances, fenêtre de saisie */
+.al{max-width:680px;margin:0 auto}
+.al-att{margin:6px 0 0;color:var(--ambre)}
+.al-nav{display:flex;align-items:center;gap:8px;margin:12px 0 6px}
+.al-fl{flex:none;border:1px solid var(--filet);background:var(--surface);border-radius:8px;width:44px;height:44px;padding:0;font-size:22px;line-height:1;cursor:pointer;color:var(--accent)}
+.al-fl:disabled{opacity:.35;cursor:default}
+.al-t{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;text-align:center}
+.al-t b{font:700 16px "Exo 2";color:var(--bleu)}.al-t .bt2.petit{margin-left:0}
+.al-resume{border:1px solid var(--filet);border-radius:12px;background:var(--surface);padding:12px 12px 10px}
+.al-anneau{display:grid;grid-template-columns:1fr 150px 1fr;align-items:center;gap:4px}
+.al-cote{text-align:center}.al-cote b{display:block;font:700 20px/1.1 "Exo 2";color:var(--gris)}.al-cote span{font-size:12px;color:var(--clair)}
+.al-rond{position:relative;width:150px;height:150px}.al-rond svg{width:150px;height:150px;display:block}
+.al-rond circle{fill:none;stroke-width:11}.al-fondr{stroke:var(--teinte)}.al-plein{stroke:var(--accent);stroke-linecap:round}.al-trop{stroke:var(--orange);stroke-linecap:round}
+.al-centre{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.al-centre b{font:700 26px/1.05 "Exo 2";color:var(--bleu)}.al-centre span{font-size:12px;color:var(--clair);max-width:96px}
+.al-centre.trop b{color:var(--orange)}
+.al-macros{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+.al-mac span{display:block;font-size:12px;color:var(--clair)}.al-mac b{display:block;font:700 17px "Exo 2";color:var(--gris);white-space:nowrap}.al-mac b small{font:400 12px "PT Sans";color:var(--clair)}
+.al-pro{background:var(--mu)}.al-glu{background:var(--ambre-f)}.al-lip{background:var(--bleu2)}
+.al-eau{display:flex;align-items:center;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid var(--filet)}
+.al-eau>div:first-child{min-width:74px}.al-eau .m{display:block}.al-eau b{display:block;font:700 17px "Exo 2";color:var(--gris);white-space:nowrap}.al-eau b small{font:400 12px "PT Sans";color:var(--clair)}
+.al-eau .enatt{display:block;font-size:11px}
+.al-verres{flex:1;min-width:0;display:flex;gap:2px;overflow:hidden}.al-verres i{flex:0 1 9px;min-width:3px;height:14px;border:1.5px solid var(--bleu2);border-top:0;border-radius:0 0 3px 3px}.al-verres i.f{background:var(--bleu2)}
+.al-pm{display:flex;gap:6px;flex:none}.al-pm .bt2{width:44px;min-height:44px;padding:0;font-size:22px;font-weight:700}
+.al-band{display:flex;align-items:flex-start;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--filet);font-size:13px}
+.al-chip{flex:none;border-radius:12px;padding:2px 9px;font-size:12px;font-weight:700;background:var(--teinte);color:var(--gris)}
+.al-chip.key{background:color-mix(in srgb,var(--orange) 18%,var(--surface));color:var(--gris)}.al-chip.long{background:var(--accent-doux);color:var(--accent)}.al-chip.easy{background:var(--ok-doux);color:var(--ok)}
+.al-sess{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.al-sess b{color:var(--gris)}.al-sess small{color:var(--clair);font-size:12px}
+.al-sess .okc{display:inline-block;width:16px;height:16px;font:700 10px/16px "PT Sans";font-style:normal;vertical-align:-2px}
+.al-whyb{width:100%;min-height:44px;margin-top:8px;font-weight:700;text-align:left}
+.al-why{margin-top:6px;font-size:13px}.al-why table{width:100%;border-collapse:collapse;margin:6px 0}
+.al-why td{padding:5px 0;border-top:1px solid var(--filet);vertical-align:top}.al-why td+td{text-align:right;white-space:nowrap;padding-left:10px;font-weight:700;color:var(--gris)}
+.al-why small{display:block;font-size:11px;color:var(--clair)}.al-why tr.tot td{font-weight:700;color:var(--bleu);border-top:2px solid var(--trait)}
+.al-note{margin:10px 0 0}
+.al-ana{margin:10px 0 0;padding-left:18px;font-size:13px}.al-ana li{margin:2px 0}.al-ana.warn{color:var(--ambre)}
+.al-repas{border:1px solid var(--filet);border-radius:12px;background:var(--surface);padding:10px 12px;margin-top:10px}
+.al-rh{display:flex;align-items:baseline;gap:8px}.al-rh h3{flex:1;font-size:16px}.al-rh b{font:700 16px "Exo 2";color:var(--gris)}.al-rh b small{font:400 12px "PT Sans";color:var(--clair)}
+.al-items{list-style:none;margin:6px 0 0;padding:0}
+.al-items button{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"n k" "q k";column-gap:10px;width:100%;min-height:44px;border:0;border-top:1px solid var(--filet);background:none;padding:6px 0;text-align:left;cursor:pointer;color:inherit}
+.al-items button:hover{background:var(--teinte)}
+.al-items .n{grid-area:n;font-size:14px;color:var(--gris);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.al-items .q{grid-area:q;font-size:12px;color:var(--clair)}
+.al-items .k{grid-area:k;align-self:center;font:700 15px "Exo 2";color:var(--gris)}
+.al-pgl{margin-top:4px}.al-vide{margin:6px 0}
+.al-aj{width:100%;min-height:44px;margin-top:8px;font-weight:700}
+.al-fen{display:grid;grid-template-columns:1fr 1fr;margin-top:12px}.al-fen button{height:40px}
+.al-graphe{margin-top:12px}.al-graphe svg{display:block;width:100%;height:auto}
+.al-graphe .al-b.in,.zl .al-in{fill:var(--ok);background:var(--ok)}.al-graphe .al-b.above,.zl .al-above{fill:var(--orange);background:var(--orange)}
+.al-graphe .al-b.below,.zl .al-below{fill:var(--bleu2);background:var(--bleu2)}.al-graphe .al-obj,.zl .al-ob{fill:var(--texte);background:var(--texte)}
+.al-hf{fill:var(--teinte)}.al-hl{stroke:var(--trait);stroke-width:2}.zl .al-hi{background:repeating-linear-gradient(45deg,var(--teinte) 0 2px,var(--trait) 2px 4px)}
+.zl .al-ob{height:3px!important;vertical-align:3px!important}
+.al-lst .bt2{display:flex;flex-direction:column;align-items:flex-start;padding:6px 12px}.al-lst b{color:var(--gris);font-size:14px}.al-lst small{font-size:12px}
+.al-un{margin-top:2px}.al-un button{height:44px;padding:0 12px}
+.al-qte{display:flex;align-items:center}.al-qte input{flex:1;min-width:0;height:44px;text-align:center;font:inherit;font-size:18px;font-weight:700;border:1px solid var(--filet);border-width:1px 0;border-radius:0;background:var(--fond);color:var(--texte)}
+.al-ap{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--teinte);font-size:14px;min-height:38px}.al-ap b{font-family:"Exo 2";color:var(--bleu)}
+.fm input[type=search]{width:100%;font:inherit;font-size:16px;border:1px solid var(--filet);border-radius:6px;padding:8px;background:var(--surface);color:var(--texte);min-height:44px}
+.bt2:focus-visible,.al-fl:focus-visible,.al-items button:focus-visible,.ong button:focus-visible,.seg button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:360px){.al-anneau{grid-template-columns:1fr 130px 1fr}.al-rond,.al-rond svg{width:130px;height:130px}.al-centre b{font-size:22px}}

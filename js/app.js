@@ -5,12 +5,17 @@ import * as GH from './github.js';
 import { construire, semaineCourante, esc, fk, jl, jlong, addD, opDeplacement, opInterversion, opInverse, nouvellesAlertes, muKind, remplacerOuAjouter } from './plan.js';
 import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
+import * as AL from './alim.js';
+import * as PF from './profil.js';
 import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, statutEnvoi, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.get('demo') === '1';
+// Aperçu local sur une copie des données (développement : mobile/outils/apercu_local.py) : mode démo, autre fichier,
+// autre base locale ; rien ne part sur GitHub.
+const APERCU = DEMO && Q.get('apercu') === '1';
 const $ = id => document.getElementById(id);
-const store = DEMO ? ST.demo : ST.persistant;
+const store = APERCU ? ST.apercu : DEMO ? ST.demo : ST.persistant;
 
 const E = {
   cfg: null, gh: null, snap: null, etag: null, M: null,
@@ -28,6 +33,8 @@ const E = {
   retourSaisie: { text: '', screen: '' },
   partage: null,    // dernier moment où tout était parti du téléphone (indicateur de l'en-tête, D75)
   supprimes: {},    // brouillons muscu supprimés pendant le bandeau « Annuler » : {action_id: brouillon}
+  // alimentation (D78) : jour affiché, onglet, « Pourquoi » déplié, fenêtre des tendances, fenêtre de saisie
+  al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {} },
 };
 
 // ---------- persistance ----------
@@ -36,7 +43,7 @@ const sauverConflits = () => store.ecrire('conflits', E.conflits);
 const sauverMuscu = () => store.ecrire('muscu', { brouillons: E.mu.brouillons, perso: E.mu.perso });
 
 function client(cfg) {
-  if (DEMO) return GH.demo({ chiffrerJSON: C.chiffrerJSON, dechiffrerJSON: C.dechiffrerJSON, phrase: cfg.phrase, horsLigne: () => E.horsLigneForce || !navigator.onLine });
+  if (DEMO) return GH.demo({ chiffrerJSON: C.chiffrerJSON, dechiffrerJSON: C.dechiffrerJSON, phrase: cfg.phrase, horsLigne: () => E.horsLigneForce || !navigator.onLine, fichier: APERCU ? 'apercu/instantane.json' : 'demo/instantane.json' });
   return GH.reel(cfg);
 }
 
@@ -63,6 +70,8 @@ function libAction(a) {
     case 'delete_strength_session': return 'Suppression d’une muscu';
     case 'link_activity': return 'Rattachement d’une activité';
     case 'app_feedback': return 'Retour sur l’appli';
+    case 'meal_item': return `Alimentation · ${p.op === 'add' ? 'ajout' : p.op === 'update' ? 'modification' : 'retrait'}${p.label ? ' · ' + p.label : ''}${p.date ? ' · ' + jl(p.date) : ''}`;
+    case 'water': return `Eau · ${AL.litres(p.ml)} · ${jl(p.date)}`;
     default: return a.type;
   }
 }
@@ -161,6 +170,9 @@ async function ajouterAction(type, payload) {
 }
 
 const heure = d => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+// Saisies d'alimentation : millisecondes dans l'heure de création, pour que le PC les applique dans l'ordre (ajout
+// puis correction dans la même seconde).
+const isoMs = d => isoLocal(d).replace(/([+-]\d\d:\d\d)$/, '.' + String(d.getMilliseconds()).padStart(3, '0') + '$1');
 function isoLocal(d) {
   const o = -d.getTimezoneOffset(), s = o >= 0 ? '+' : '-', a = Math.abs(o);
   const p = n => String(n).padStart(2, '0');
@@ -177,6 +189,10 @@ function entete() {
   const g = E.snap && E.snap.generated_at ? new Date(E.snap.generated_at) : null;
   const gs = E.snap && E.snap.sources && E.snap.sources.garmin_synced_at ? new Date(E.snap.sources.garmin_synced_at) : null;
   $('date-donnees').textContent = g && !isNaN(g) ? 'Données du PC ' + quand(g) : (E.cfg ? 'Pas encore de données' : 'Coach');
+  // D79 : un seul profil par téléphone ; son prénom vient de l'instantané (rien d'affiché pour un ancien instantané)
+  const pr = E.cfg ? PF.prenomDe(E.snap) : '';
+  $('profil').textContent = pr; $('profil').hidden = !pr;
+  if (!DEMO) document.title = E.cfg ? PF.titre(E.snap) : 'Coach';
   const n = E.actions.filter(a => a.type !== 'sync_request').length, dem = E.actions.some(a => a.type === 'sync_request');
   $('attente').hidden = !n;
   $('attente').textContent = n;
@@ -196,7 +212,7 @@ function entete() {
 
 // ---------- vues ----------
 // Trois onglets (D70) : Aujourd'hui, Planning (semaine par semaine, tous les jours), Muscu ; réglages en icône.
-const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu']];
+const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu'], ['alim', 'Alimentation']];
 const ANCIENNES = { fil: 'plan', agenda: 'plan', focus: 'plan' };
 
 // Planning : la semaine en cours en haut de l'écran, le passé au-dessus (en remontant), la suite en dessous.
@@ -226,6 +242,7 @@ function rendre(defiler) {
     vue.innerHTML = vMuscu();
     return;
   }
+  if (E.vue === 'alim' && E.snap) { vue.innerHTML = vAlimentation(); return; }
   if (!M) { vue.innerHTML = `<p class="m">${E.occupe ? 'Chargement…' : 'Pas encore de données. Touchez « Synchroniser ».'}</p>`; return; }
   if (E.vue === 'plan') {
     if (!M.W.length) { vue.innerHTML = '<p class="m">Aucune séance dans l’instantané.</p>'; return; }
@@ -331,6 +348,7 @@ function bandeau(titre, lib, a) {
 }
 async function annulerDeplacement(id) {
   const b = $('bandeau'); if (b) b.hidden = true;
+  if (E.al.annuler[id]) { const f = E.al.annuler[id]; delete E.al.annuler[id]; return f(); }
   const a = E.actions.find(x => x.id === id);
   if (a && (a.type === 'delete_session' || a.type === 'delete_strength_session')) {
     // suppression retenue pendant le bandeau : rien n'est parti, on la retire (et le brouillon muscu revient)
@@ -522,6 +540,7 @@ function agirMuscu(a, t) {
       if (typ) b.typ = typ.title;
       b.title = t.dataset.t; retouche(b); sauverMuscu(); return muRendre();
     }
+    case 'mu-chrono': if (b) { MU.basculerChrono(b, i, E.snap); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-s-add': if (b) { MU.ajouterSerie(b, i); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-s-x': if (b) { b.ex[i].sets.splice(j, 1); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-ex-x': if (b) { b.ex.splice(i, 1); retouche(b); sauverMuscu(); muRendre(); } return;
@@ -541,6 +560,13 @@ function saisieMuscu(t, change) {
   const b = brouillon(); if (!b) return;
   const f = t.dataset.mu, i = +t.dataset.e, j = +t.dataset.s;
   if (f === 'libre') return;
+  if (f === 'filtre') {  // recherche dans la liste d'ajout : seules les options sont reconstruites (le clavier reste ouvert)
+    const sel = $('vue').querySelector('[data-mu="ajout"]');
+    if (sel) sel.innerHTML = MU.optionsAjout(E.snap, b, E.mu.perso, t.value);
+    return;
+  }
+  if (f === 'haltere') { if (change) { MU.basculerHaltere(b, i); retouche(b); sauverMuscu(); muRendre(); } return; }
+  if (f === 'rir') { if (!change) return; b.ex[i].sets[j].rir = MU.lireRir(t.value); retouche(b); sauverMuscu(); return; }
   if (f === 'ajout') {
     if (!change || !t.value) return;
     const v = t.value; t.value = '';
@@ -555,11 +581,11 @@ function saisieMuscu(t, change) {
     if (!b.title || (old && b.title === old.title)) b.title = t.value;
     b.typ = t.value; retouche(b); sauverMuscu(); return muRendre();
   }
-  if (f === 'reps' || f === 'load_kg') b.ex[i].sets[j][f] = MU.lireNombre(t.value);
+  if (f === 'reps' || f === 'load_kg' || f === 'duration_s') b.ex[i].sets[j][f] = MU.lireNombre(t.value);
   else if (f === 'exnote') b.ex[i].note = t.value;
   else if (f === 'title' || f === 'note' || f === 'date') { if (f === 'date' && !t.value) return; b[f] = t.value; }
   retouche(b); sauverMuscu(); majEnvoi(b);
-  if (change && (f === 'reps' || f === 'load_kg')) majIgnores(b);
+  if (change && (f === 'reps' || f === 'load_kg' || f === 'duration_s')) majIgnores(b);
 }
 // Avertissement « N exercices sans série seront ignorés » tenu à jour sans re-rendu (le clavier reste ouvert).
 function majIgnores(b) {
@@ -577,8 +603,126 @@ function majNonCochees(b) {
   el.textContent = n ? `${n} série${n > 1 ? 's' : ''} non cochée${n > 1 ? 's' : ''} : ${n > 1 ? 'elles ne seront pas comptées' : 'elle ne sera pas comptée'}` : MU.vide(b) ? 'Coche les séries faites pour les enregistrer' : '';
 }
 
+// ---------- alimentation (D78) ----------
+const alimT = () => (E.M && E.M.T) || aujourdhui();
+const alimN = () => AL.modeleAlim(E.snap, E.actions, alimT());
+function vAlimentation() {
+  const N = alimN(), T = alimT();
+  if (N && N.days && !N.days.some(d => d.date === E.al.date)) E.al.date = N.days.some(d => d.date === T) ? T : (N.days[N.days.length - 1] || {}).date;
+  return AL.vueAlim(N, E.al, T);
+}
+function itemAlim(N, cible) {
+  for (const d of N.days) for (const m of AL.REPAS) {
+    const it = (d.meals[m] || []).find(x => (cible.id != null && x.id === cible.id) || (cible.uid && x.uid === cible.uid));
+    if (it) return { it, d, m };
+  }
+  return null;
+}
+function ouvrirAlim(N, garder) {
+  ouvrir(AL.fenSaisie(N, E.al.dlg, alimT()), garder);
+  E.ecran = 'alim';
+  if (!garder && !E.al.dlg.cible && !E.al.dlg.food && !E.al.dlg.rapide) { const q = $('al-q'); if (q) q.focus(); }
+}
+// Saisie d'alimentation : enregistrée tout de suite sur le téléphone, affichée en attendant l'accusé du PC ; une
+// correction d'une saisie pas encore partie la remplace (AL.fusionner). `retenu` (ms) : l'envoi attend (eau : on
+// touche plusieurs verres d'affilée, une seule action part).
+async function ajouterSaisieAlim(type, payload, retenu) {
+  const a = { id: C.uuid(), created_at: isoMs(new Date()), type, payload, etat: 'a_envoyer' };
+  if (retenu) a.retenu = Date.now() + retenu;
+  const r = AL.fusionner(E.actions, a);
+  E.actions = r.actions;
+  await sauverActions(); modele(); rendre();
+  if (!retenu) synchroniser();
+  return r;
+}
+async function libererEau() {
+  let n = 0;
+  for (const x of E.actions) if (x.type === 'water' && x.retenu && x.retenu <= Date.now() + 50) { delete x.retenu; n++; }
+  if (n) { await sauverActions(); synchroniser(); }
+}
+async function eauAlim(date, ml) {
+  await ajouterSaisieAlim('water', { date, ml }, 1500);
+  setTimeout(libererEau, 1600);
+}
+async function enregistrerAlim(N) {
+  const st = E.al.dlg; if (!st) return;
+  const p = AL.payloadSaisie(N, st, C.uuid());
+  if (!p) return;
+  fermer();
+  E.al.date = st.date; E.al.dlg = null;
+  await ajouterSaisieAlim('meal_item', p);
+}
+// Retrait : appliqué tout de suite, bandeau « Retiré · Annuler » (remet l'aliment, ou retire la saisie pas encore partie).
+async function retirerAlim(N) {
+  const st = E.al.dlg; if (!st || !st.cible) return;
+  const x = itemAlim(N, st.cible); if (!x) return fermer();
+  const p = { op: 'delete', ...(st.cible.id != null ? { item_id: st.cible.id } : {}), ...(st.cible.uid ? { uid: st.cible.uid } : {}), label: x.it.name, date: x.d.date };
+  fermer(); E.al.dlg = null;
+  const r = await ajouterSaisieAlim('meal_item', p);
+  const cle = C.uuid();
+  E.al.annuler[cle] = async () => {
+    const encore = r.action && E.actions.find(y => y.id === r.action.id && y.etat === 'a_envoyer');
+    if (r.efface) E.actions.push(r.efface);  // ajout jamais parti, effacé par le retrait : il revient tel quel
+    else if (encore) E.actions = E.actions.filter(y => y !== encore);
+    else return ajouterSaisieAlim('meal_item', AL.remise(x.it, x.d.date, x.m, C.uuid()));
+    await sauverActions(); modele(); rendre();
+    if (r.efface) synchroniser();
+  };
+  bandeau('Retiré', x.it.name, { id: cle });
+}
+function agirAlim(a, t) {
+  const N = alimN(); if (!N || N.erreur) return;
+  const st = E.al, dl = st.dlg;
+  switch (a) {
+    case 'al-ong': st.onglet = t.dataset.o; return rendre();
+    case 'al-j': if (t.dataset.d) { st.date = t.dataset.d; st.pourquoi = false; rendre(); } return;
+    case 'al-why': st.pourquoi = !st.pourquoi; return rendre();
+    case 'al-fen': st.fen = t.dataset.f; return rendre();
+    case 'al-eau': {
+      const d = N.days.find(x => x.date === st.date);
+      return eauAlim(st.date, Math.max(0, ((d && d.water_ml) || 0) + (+t.dataset.d) * AL.VERRE));
+    }
+    case 'al-ajout': st.dlg = { date: st.date, meal: t.dataset.m, q: '' }; return ouvrirAlim(N);
+    case 'al-item': {
+      const x = itemAlim(N, { id: t.dataset.id ? +t.dataset.id : null, uid: t.dataset.uid || null }); if (!x) return;
+      st.dlg = AL.etatEdition(N, x.it, x.d.date, x.m); return ouvrirAlim(N);
+    }
+    case 'al-choix': if (dl) { st.dlg = AL.choixAliment(N, dl, +t.dataset.f); ouvrirAlim(N, true); } return;
+    case 'al-rapide': if (dl) { st.dlg = { ...dl, rapide: true, food: null, nom: dl.nom ?? dl.q ?? '' }; ouvrirAlim(N, true); } return;
+    case 'al-liste': if (dl) { st.dlg = { date: dl.date, meal: dl.meal, q: dl.q || '' }; ouvrirAlim(N, true); } return;
+    case 'al-unite': {
+      if (!dl) return;
+      const ap = AL.apercuSaisie(N, dl), u = t.dataset.u;
+      st.dlg = { ...dl, unite: u, qte: u ? '1' : String(ap ? ap.amount : 100).replace('.', ',') };
+      return ouvrirAlim(N, true);
+    }
+    case 'al-pm': {
+      if (!dl) return;
+      dl.qte = AL.pasQte(dl, +t.dataset.d);
+      const i = $('al-qte'); if (i) i.value = dl.qte;
+      return majSaisieAlim(N);
+    }
+    case 'al-ok': return enregistrerAlim(N);
+    case 'al-suppr': return retirerAlim(N);
+  }
+}
+// Frappe dans la fenêtre de saisie : aperçu et bouton tenus à jour sans re-rendu (le clavier reste ouvert).
+function majSaisieAlim(N) {
+  const st = E.al.dlg; if (!st) return;
+  const ap = $('al-ap'); if (ap) ap.innerHTML = AL.texteApercu(N, st);
+  const ok = c.querySelector('[data-act="al-ok"]');
+  if (ok) ok.disabled = st.rapide ? !AL.rapideValide(st) : !AL.apercuSaisie(N, st);
+}
+function saisieAlim(t) {
+  const st = E.al.dlg; if (!st) return;
+  st[t.dataset.al] = t.value;
+  const N = alimN(); if (!N) return;
+  if (t.dataset.al === 'q') { const r = $('al-res'); if (r) r.innerHTML = AL.listeAliments(N, st.q); return; }
+  majSaisieAlim(N);
+}
+
 // ---------- retours sur l'appli (D75) ----------
-const ECRANS = ['Aujourd\'hui', 'Planning', 'Fiche de séance', 'Muscu', 'Réglages', 'Autre'];
+const ECRANS = ['Aujourd\'hui', 'Planning', 'Fiche de séance', 'Muscu', 'Alimentation', 'Réglages', 'Autre'];
 function statutRetour(r) {
   const a = E.actions.find(x => x.id === r.id);
   return a ? (a.etat === 'a_envoyer' ? 'à partager' : 'partagé, en attente du PC') : 'enregistré sur le PC';
@@ -641,6 +785,7 @@ async function testerEtEnregistrer() {
   const change = !E.cfg || E.cfg.phrase !== cfg.phrase || E.cfg.owner !== cfg.owner || E.cfg.repo !== cfg.repo;
   E.cfg = cfg; E.gh = gh;
   await store.ecrire('cfg', cfg);
+  PF.demanderPersistance();  // saisies en attente gardées même si l'espace manque (pas d'attente)
   if (snap || change) { E.snap = snap; E.etag = etag; await store.ecrire('snap', snap); await store.ecrire('etag', etag); }
   if (E.snap) traiterAcks();
   E.reglages = false;
@@ -665,6 +810,7 @@ async function agir(t) {
   const a = t.dataset.act, s = seanceCourante();
   if (a.startsWith('mu-')) return agirMuscu(a, t);
   if (a.startsWith('an-')) return agirAnalyse(a, t);
+  if (a.startsWith('al-')) return agirAlim(a, t);
   switch (a) {
     case 'prec': return montrer(E.cur - 1);
     case 'suiv': return montrer(E.cur + 1);
@@ -736,6 +882,8 @@ function basculerReglages(ouvrirR) {
 }
 $('reglages').addEventListener('click', () => { fermer(); basculerReglages(!E.reglages); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
+document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
+document.addEventListener('change', e => { const t = e.target.closest('[data-al]'); if (t && t.tagName === 'SELECT') saisieAlim(t); });
 // retour sur l'appli : saisie gardée sans re-rendu (le clavier reste ouvert)
 const majRetour = e => {
   const t = e.target.closest('[data-rt]'); if (!t) return;
@@ -854,7 +1002,7 @@ async function demarrer() {
   if (Q.get('vue')) E.vue = vueValide(Q.get('vue')) || E.vue;
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (DEMO) {
-    document.title = 'Coach · démo';
+    document.title = APERCU ? 'Coach · aperçu local' : 'Coach · démo';
     if (Q.get('reglages') !== '1') await store.ecrire('cfg', { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo' });
   }
   E.cfg = await store.lire('cfg') || null;
@@ -870,6 +1018,9 @@ async function demarrer() {
   E.etag = await store.lire('etag') || null;
   if (E.cfg) E.gh = client(E.cfg);
   if (E.snap) traiterAcks();
+  if (E.cfg && !DEMO) PF.demanderPersistance();
+  const manque = PF.manques();
+  if (manque.length) { E.msg = 'Navigateur incomplet : ' + manque.join(', '); E.msgErr = true; }
   modele(); rendre(true);
   if (E.cfg) synchroniser();
   addEventListener('online', () => synchroniser());

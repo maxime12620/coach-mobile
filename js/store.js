@@ -41,3 +41,4 @@ export function base(nom) {
 
 export const persistant = base('coach-mobile');
 export const demo = base('coach-mobile-demo');
+export const apercu = base('coach-mobile-apercu');  // aperçu local sur une copie des données (développement)
