@@ -7,7 +7,11 @@ import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
 import * as AL from './alim.js';
 import * as PF from './profil.js';
-import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, statutEnvoi, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
+import * as ET from './etat.js';
+import * as MAJ from './maj.js';
+import { pastille, ICONES } from './ui.js';
+import * as RC from './recherche.js';
+import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.get('demo') === '1';
@@ -20,26 +24,24 @@ const store = APERCU ? ST.apercu : DEMO ? ST.demo : ST.persistant;
 const E = {
   cfg: null, gh: null, snap: null, etag: null, M: null,
   actions: [],      // actions locales non accusées : {id, created_at, type, payload, etat: 'a_envoyer' | 'envoyee'}
-  conflits: [],     // {id, message, lib}
+  historique: [],   // actions accusées, plus récentes d'abord (écran « Envois ») : {id, type, lib, payload, created_at, envoye_at, resultat: 'applique'|'refuse', message, at, ignore}
   debriefs: [],     // séances dont le débrief a été accepté par le PC
   ressentis: {},    // ressentis accusés par le PC : {'s<id>' | 'j<date>': {rpe, legs, breath, comment}}
   edition: false, editionJour: false,
   vue: 'jour', onglet: null, cur: -1, saisie: {}, saisieJour: null,
-  occupe: false, msg: '', msgErr: false, horsLigneForce: false, reglages: false,
+  occupe: false, msg: '', msgErr: false, horsLigne: false, horsLigneForce: false, derniere: null,
+  ecranPlein: null, // 'reglages' | 'envois' : écrans ouverts depuis l'en-tête, refermés par « ‹ » ou le bouton retour
   // saisie muscu (D68) : brouillons gardés sur le téléphone jusqu'à l'accusé du PC, exercices ajoutés à la main
-  mu: { brouillons: [], perso: {}, cur: null, choix: false, libre: false, confirmer: false },
-  confirmSuppr: false,
+  mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null },
   retours: [],      // retours sur l'appli envoyés depuis ce téléphone (D75) : {id, date, screen, text}
   retourSaisie: { text: '', screen: '' },
-  partage: null,    // dernier moment où tout était parti du téléphone (indicateur de l'en-tête, D75)
-  supprimes: {},    // brouillons muscu supprimés pendant le bandeau « Annuler » : {action_id: brouillon}
   // alimentation (D78) : jour affiché, onglet, « Pourquoi » déplié, fenêtre des tendances, fenêtre de saisie
   al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {} },
 };
 
 // ---------- persistance ----------
 const sauverActions = () => store.ecrire('actions', E.actions);
-const sauverConflits = () => store.ecrire('conflits', E.conflits);
+const sauverHistorique = () => store.ecrire('historique', E.historique);
 const sauverMuscu = () => store.ecrire('muscu', { brouillons: E.mu.brouillons, perso: E.mu.perso });
 
 function client(cfg) {
@@ -58,21 +60,21 @@ function libAction(a) {
   const S = E.M ? E.M.S : [], t = id => { const s = S.find(x => x.id === id); return s ? (s.sp === 'r' ? s.t : s.lab || s.t) : 'séance ' + id; };
   const p = a.payload || {};
   switch (a.type) {
-    case 'move_session': return `${t(p.session_id)} → ${jl(p.to_date)}`;
-    case 'swap_sessions': return `${t(p.a_id)} ⇄ ${t(p.b_id)}`;
+    case 'move_session': return `${t(p.session_id)} déplacée au ${jl(p.to_date)}`;
+    case 'swap_sessions': return `${t(p.a_id)} et ${t(p.b_id)} interverties`;
     case 'feeling': return 'Ressenti' + (p.session_id ? ' · ' + t(p.session_id) : ' du jour');
-    case 'pain': return 'Douleur ' + (p.zone || '');
+    case 'pain': return 'Douleur' + (p.zone ? ' · ' + p.zone : '');
     case 'debrief_todo': return 'Débrief · ' + t(p.session_id);
-    case 'sync_request': return 'Demande de synchro';
-    case 'strength_session': return 'Muscu · ' + (p.title || '') + ' · ' + jl(p.date);
+    case 'sync_request': return 'Demande de mise à jour';
+    case 'strength_session': return 'Muscu · ' + (MU.libTyp(E.snap, p.title) || 'séance') + ' · ' + jl(p.date);
     case 'delete_session': return 'Suppression · ' + t(p.session_id);
     case 'edit_session': return 'Intitulé et type · ' + (p.title || t(p.session_id));
-    case 'delete_strength_session': return 'Suppression d’une muscu';
+    case 'delete_strength_session': return 'Suppression d’une séance de muscu';
     case 'link_activity': return 'Rattachement d’une activité';
     case 'app_feedback': return 'Retour sur l’appli';
     case 'meal_item': return `Alimentation · ${p.op === 'add' ? 'ajout' : p.op === 'update' ? 'modification' : 'retrait'}${p.label ? ' · ' + p.label : ''}${p.date ? ' · ' + jl(p.date) : ''}`;
     case 'water': return `Eau · ${AL.litres(p.ml)} · ${jl(p.date)}`;
-    default: return a.type;
+    default: return 'Autre modification';
   }
 }
 
@@ -91,16 +93,23 @@ async function demanderSynchro(manuel) {
   await sauverActions();
 }
 
-async function synchroniser(manuel) {
-  if (E.occupe || !E.cfg) return;
+// MOB-04 : une synchro demandée pendant qu'une autre tourne n'est plus ignorée ; elle repart dès la fin de celle-ci
+// (une saisie faite pendant la synchro d'ouverture part donc tout de suite, sans attendre la minuterie).
+const SYNC = ET.planificateur(syncUneFois);
+function synchroniser(manuel) {
+  if (!E.cfg) return Promise.resolve();
+  return SYNC.lancer(manuel).catch(e => console.error('synchro', e));
+}
+async function syncUneFois(manuel) {
+  if (!E.cfg) return;
   await demanderSynchro(manuel);
-  E.occupe = true; entete();
+  E.occupe = true; entete(); if (E.ecranPlein === 'envois') rendre();
   try {
     // 1. envoi des actions en file
     for (const a of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
       const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase);
       await E.gh.deposerAction(a.id, JSON.stringify(env));
-      a.etat = 'envoyee';
+      a.etat = 'envoyee'; a.envoye_at = new Date().toISOString();
       await sauverActions();
       entete();
     }
@@ -108,21 +117,22 @@ async function synchroniser(manuel) {
     const r = await E.gh.lireInstantane(E.etag);
     if (!r.inchange) {
       let env;
-      try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Instantané illisible'); }
+      try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Données reçues illisibles'); }
       const snap = await C.dechiffrerJSON(env, E.cfg.phrase);
       E.snap = snap; E.etag = r.etag;
       traiterAcks();
       await store.ecrire('snap', snap);
       await store.ecrire('etag', r.etag);
     }
-    await store.ecrire('derniere', new Date().toISOString());
-    if (!E.actions.some(x => x.etat === 'a_envoyer')) { E.partage = new Date().toISOString(); await store.ecrire('partage', E.partage); }
+    E.derniere = new Date().toISOString(); E.horsLigne = false;
+    await store.ecrire('derniere', E.derniere);
     const reste = r.quota && r.quota.reste;
-    message(reste != null && reste < 500 ? `Quota GitHub restant ${reste}` : '');
+    message(reste != null && reste < 500 ? `Limite d’échanges presque atteinte : ${reste} restants pour l’heure` : '');
   } catch (e) {
-    const horsLigne = e.code === 0;
-    message(horsLigne ? 'Hors ligne · envoi au retour du réseau' : (e.message || 'Erreur de synchronisation'), !horsLigne);
-    if (e.code === 404 && !E.snap) message('Aucun instantané publié par le PC pour l’instant', true);
+    E.horsLigne = e.code === 0;
+    if (E.horsLigne) message('');
+    else if (e.code === 404 && !E.snap) message('Aucune donnée publiée pour ce profil pour l’instant.', true);
+    else message(e.message || 'La mise à jour a échoué.', true);
   } finally {
     E.occupe = false;
     modele(); rendre();
@@ -134,6 +144,8 @@ async function synchroniser(manuel) {
   }
 }
 
+// Accusés de l'instantané : chaque action accusée quitte la file et entre dans l'historique (écran « Envois »), avec
+// son résultat et son heure ; un refus y reste jusqu'à « Refaire » ou « Ignorer ».
 function traiterAcks() {
   const acks = new Map((E.snap.acks || []).map(a => [a.id, a]));
   const restent = [];
@@ -147,15 +159,23 @@ function traiterAcks() {
       if (b && k.result === 'conflict') { b.etat = 'local'; b.erreur = k.message || 'refusée'; }
       else if (b && b.etat === 'envoye') E.mu.brouillons = E.mu.brouillons.filter(x => x !== b);
     }
-    if (k.result === 'conflict') E.conflits.push({ id: a.id, message: k.message || 'Conflit', lib: libAction(a) });
-    else if (a.type === 'debrief_todo' && !E.debriefs.includes(a.payload.session_id)) E.debriefs.push(a.payload.session_id);
+    if (a.type !== 'sync_request') {
+      E.historique = ET.ajouterHistorique(E.historique, {
+        id: a.id, type: a.type, lib: libAction(a), payload: a.payload, created_at: a.created_at, envoye_at: a.envoye_at || null,
+        resultat: k.result === 'conflict' ? 'refuse' : 'applique', message: k.message || '', at: k.at || new Date().toISOString(),
+      });
+    }
+    if (k.result === 'conflict') continue;
+    if (a.type === 'debrief_todo' && !E.debriefs.includes(a.payload.session_id)) E.debriefs.push(a.payload.session_id);
     else if (a.type === 'feeling') {
       const p = a.payload;
       E.ressentis[p.session_id != null ? 's' + p.session_id : 'j' + p.date] = { rpe: p.rpe, legs: p.legs, breath: p.breath, comment: p.comment };
     }
   }
   E.actions = restent;
-  sauverActions(); sauverConflits(); sauverMuscu(); store.ecrire('debriefs', E.debriefs); store.ecrire('ressentis', E.ressentis);
+  sauverActions(); sauverHistorique(); sauverMuscu(); store.ecrire('debriefs', E.debriefs); store.ecrire('ressentis', E.ressentis);
+  // le vert « Pris en compte » s'efface tout seul : rafraîchir une fois passé son délai
+  setTimeout(() => { if (!ouverte) rendre(); }, ET.APPLIQUE_MS + 100);
 }
 
 // Une correction d'une saisie encore en file (même séance, même brouillon) remplace l'action au lieu de s'ajouter.
@@ -179,63 +199,77 @@ function isoLocal(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${s}${p(Math.floor(a / 60))}:${p(a % 60)}`;
 }
 
-// ---------- en-tête ----------
+// ---------- en-tête : retour, titre de l'écran, profil, indicateur unique d'envoi, réglages ----------
 const quand = d => {
   const auj = new Date(), hier = new Date(auj); hier.setDate(auj.getDate() - 1);
   const meme = (a, b) => a.toDateString() === b.toDateString();
   return meme(d, auj) ? 'à ' + heure(d) : meme(d, hier) ? 'hier à ' + heure(d) : `le ${d.getDate()}/${String(d.getMonth() + 1).padStart(2, '0')} à ${heure(d)}`;
 };
+const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu'], ['alim', 'Alimentation']];
+const ANCIENNES = { fil: 'plan', agenda: 'plan', focus: 'plan' };
+const editeurMuscu = () => E.vue === 'muscu' && !E.ecranPlein && (!!brouillon() || E.mu.choix);
+function titreEcran() {
+  if (!E.cfg) return 'Premier lancement';
+  if (E.ecranPlein === 'reglages') return 'Réglages';
+  if (E.ecranPlein === 'envois') return 'Envois';
+  if (E.vue === 'muscu' && E.mu.choix) return 'Nouvelle séance';
+  if (E.vue === 'muscu' && brouillon()) { const b = brouillon(); return MU.libTyp(E.snap, b.typ) || 'Muscu'; }
+  return (VUES.find(v => v[0] === E.vue) || VUES[0])[1];
+}
+const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere });
 function entete() {
-  const g = E.snap && E.snap.generated_at ? new Date(E.snap.generated_at) : null;
-  const gs = E.snap && E.snap.sources && E.snap.sources.garmin_synced_at ? new Date(E.snap.sources.garmin_synced_at) : null;
-  $('date-donnees').textContent = g && !isNaN(g) ? 'Données du PC ' + quand(g) : (E.cfg ? 'Pas encore de données' : 'Coach');
+  $('titre').textContent = titreEcran();
+  $('retour').hidden = !(E.cfg && (E.ecranPlein || editeurMuscu()));
   // D79 : un seul profil par téléphone ; son prénom vient de l'instantané (rien d'affiché pour un ancien instantané)
   const pr = E.cfg ? PF.prenomDe(E.snap) : '';
-  $('profil').textContent = pr; $('profil').hidden = !pr;
+  $('profil').textContent = pr; $('profil').hidden = !pr || !!E.ecranPlein || editeurMuscu();
   if (!DEMO) document.title = E.cfg ? PF.titre(E.snap) : 'Coach';
-  const n = E.actions.filter(a => a.type !== 'sync_request').length, dem = E.actions.some(a => a.type === 'sync_request');
-  $('attente').hidden = !n;
-  $('attente').textContent = n;
-  $('attente').title = n + ' action' + (n > 1 ? 's' : '') + ' en attente du PC';
-  // D75 : l'état de partage avec le PC est ici, pas sur les boutons (« 1 saisie à partager », « tout est partagé à HH:MM »)
-  const ap = E.actions.filter(a => a.type !== 'sync_request' && a.etat === 'a_envoyer').length;
-  const pt = E.partage ? new Date(E.partage) : null;
-  const part = ap ? `${ap} saisie${ap > 1 ? 's' : ''} à partager` : pt && !isNaN(pt) ? 'tout est partagé ' + quand(pt) : '';
-  // téléphone configuré avant les dossiers (06/12/2026) : proposer de renseigner l'identifiant
-  const sansId = E.cfg && !DEMO && !E.cfg.identifiant ? 'identifiant à renseigner (réglages)' : '';
-  const info = [dem ? 'synchro demandée au PC' : gs && !isNaN(gs) ? 'Garmin lu ' + quand(gs) : '', part, sansId].filter(Boolean).join(' · ');
-  $('msg').textContent = E.occupe ? 'Synchronisation…' : [E.msg, info].filter(Boolean).join(' · ');
-  $('msg').classList.toggle('err', E.msgErr && !E.occupe);
-  $('sync').disabled = E.occupe || !E.cfg;
-  $('sync').classList.toggle('tourne', E.occupe);
-  $('sync').hidden = !E.cfg;
-  $('sel').style.top = $('haut').offsetHeight + 'px';
+  const r = resume(), ind = $('indic');
+  ind.hidden = !E.cfg;
+  ind.className = 'indic indic-' + r.ton;
+  ind.setAttribute('aria-pressed', String(E.ecranPlein === 'envois'));
+  ind.setAttribute('aria-label', r.texte + ' : voir les envois');
+  if ($('indic-txt').textContent !== r.texte) $('indic-txt').textContent = r.texte;
+  $('reglages').setAttribute('aria-pressed', String(E.ecranPlein === 'reglages'));
+  $('reglages').hidden = !E.cfg;
 }
 
 // ---------- vues ----------
-// Trois onglets (D70) : Aujourd'hui, Planning (semaine par semaine, tous les jours), Muscu ; réglages en icône.
-const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu'], ['alim', 'Alimentation']];
-const ANCIENNES = { fil: 'plan', agenda: 'plan', focus: 'plan' };
-
+// Barre d'onglets en bas : Aujourd'hui, Planning, Muscu, Alimentation ; pastille sur Muscu = séances pas envoyées.
+function barreOnglets() {
+  const sel = $('sel');
+  sel.hidden = !E.cfg;
+  if (!E.cfg) { sel.innerHTML = ''; return; }
+  const nMu = E.mu.brouillons.filter(b => ET.brouillonNonEnvoye(b) || b.erreur).length;
+  sel.innerHTML = VUES.map(([k, n]) => {
+    const on = k === E.vue && !E.ecranPlein;
+    const badge = k === 'muscu' && nMu ? `<span class="onglet-pastille" aria-label="${nMu} pas envoyée${nMu > 1 ? 's' : ''}">${nMu}</span>` : '';
+    return `<button type="button" data-v="${k}"${on ? ' aria-current="page"' : ''}>${ICONES[k]}<span>${n}</span>${badge}</button>`;
+  }).join('');
+}
+function allerVue(v) {
+  E.ecranPlein = null; E.vue = v; E.planPlace = false;
+  scrollTo({ top: 0 }); rendre(true);
+}
 // Planning : la semaine en cours en haut de l'écran, le passé au-dessus (en remontant), la suite en dessous.
 function versSemaineCourante() {
   if (!E.M || !E.M.W.length) return;
   const el = $('pw-' + semaineCourante(E.M)); if (!el) return;
-  const haut = $('haut').offsetHeight + $('sel').offsetHeight + 4;
+  const haut = $('haut').offsetHeight + 4;
   scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + scrollY - haut) });
 }
+const vide = (texte, bouton) => `<div class="vide"><p>${texte}</p>${bouton || ''}</div>`;
 
 function rendre(defiler) {
-  entete();
-  const sel = $('sel'), vue = $('vue');
-  if (!E.cfg || E.reglages) {
+  entete(); barreOnglets();
+  const vue = $('vue');
+  if (!E.cfg || E.ecranPlein === 'reglages') {
     // pas de re-rendu pendant une saisie dans les réglages (retour sur l'appli) : le clavier reste ouvert
     if (vue.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
-    sel.innerHTML = ''; $('conflits').innerHTML = ''; vue.innerHTML = ecranReglages(); return;
+    vue.innerHTML = ecranReglages(); return;
   }
-  sel.innerHTML = VUES.map(([k, n]) => `<button type="button" data-v="${k}" class="${k === E.vue ? 'on' : ''}">${n}</button>`).join('');
-  $('conflits').innerHTML = E.conflits.map(c => `<div class="cfl"><span>⚠ <b>${esc(c.message)}</b> · ${esc(c.lib)}</span><button type="button" data-act="cfl-x" data-id="${c.id}" aria-label="Masquer">×</button></div>`).join('');
-  try { localStorage.setItem('coach-vue', E.vue); } catch (e) { /* stockage indisponible */ }
+  if (E.ecranPlein === 'envois') { vue.innerHTML = ecranEnvois(); return; }
+  try { localStorage.setItem('coach-vue', E.vue); } catch (e) { /* stockage indisponible : la vue repart sur Aujourd'hui */ }
   const M = E.M;
   if (E.vue === 'muscu' && E.snap) {
     // pas de re-rendu pendant une saisie (synchro en arrière-plan) : le clavier et la valeur tapée restent
@@ -245,15 +279,92 @@ function rendre(defiler) {
     return;
   }
   if (E.vue === 'alim' && E.snap) { vue.innerHTML = vAlimentation(); return; }
-  if (!M) { vue.innerHTML = `<p class="m">${E.occupe ? 'Chargement…' : 'Pas encore de données. Touchez « Synchroniser ».'}</p>`; return; }
+  if (!M) {
+    vue.innerHTML = E.occupe ? vide('Chargement des données…') : vide('Pas encore de données sur ce téléphone.', '<button type="button" class="btn btn-principal" data-act="sync">Mettre à jour</button>');
+    return;
+  }
   if (E.vue === 'plan') {
-    if (!M.W.length) { vue.innerHTML = '<p class="m">Aucune séance dans l’instantané.</p>'; return; }
+    if (!M.W.length) { vue.innerHTML = vide('Aucune séance prévue pour l’instant.'); return; }
     vue.innerHTML = vPlanning(M, ctxDetail());
     if (defiler || !E.planPlace) { versSemaineCourante(); E.planPlace = true; }
     return;
   }
-  vue.innerHTML = vAujourdhui(M, ctxDetail());
+  vue.innerHTML = carteAEnvoyer() + vAujourdhui(M, ctxDetail());
 }
+
+// Séances muscu gardées sur ce téléphone (pas envoyées ou refusées) : rappelées en tête d'Aujourd'hui jusqu'à leur envoi.
+const titreBrouillon = b => (b.title && b.title !== b.typ ? b.title : MU.libTyp(E.snap, b.typ));
+function carteAEnvoyer() {
+  const L = E.mu.brouillons.filter(b => ET.brouillonNonEnvoye(b) || b.erreur);
+  if (!L.length) return '';
+  return `<section class="carte carte-alerte" aria-labelledby="a-envoyer"><h2 id="a-envoyer">${L.length > 1 ? L.length + ' séances muscu pas envoyées' : 'Séance muscu pas envoyée'}</h2><ul class="liste">` +
+    L.map(b => `<li><button type="button" class="ligne" data-act="mu-ouvrir" data-u="${esc(b.uid)}"><span class="ligne-t"><b>${jl(b.date)} · ${esc(titreBrouillon(b))}</b><small>${b.erreur ? esc(b.erreur) : 'Gardée sur ce téléphone · touche pour l’ouvrir et l’envoyer'}</small></span>${pastille(ET.etatBrouillon(b, E.actions))}</button></li>`).join('') +
+    '</ul></section>';
+}
+
+// ---------- écran « Envois » : ce qui attend, ce qui est parti, ce qui a été pris en compte ou refusé ----------
+const hm = iso => { const d = new Date(iso); return isNaN(d) ? '' : quand(d); };
+function ecranEnvois() {
+  const opts = { enCours: E.occupe };
+  const g = E.snap && E.snap.generated_at ? new Date(E.snap.generated_at) : null;
+  const gs = E.snap && E.snap.sources && E.snap.sources.garmin_synced_at ? new Date(E.snap.sources.garmin_synced_at) : null;
+  const r = resume();
+  let h = '<div class="envois">';
+  if (E.msgErr && E.msg) h += `<div class="alerte" role="alert"><p><b>${esc(E.msg)}</b></p><p>Vérifie le réseau, puis réessaie. Si le message revient, ouvre les réglages.</p><button type="button" class="btn btn-secondaire" data-act="sync"${E.occupe ? ' disabled' : ''}>Réessayer</button></div>`;
+  else if (E.horsLigne || E.horsLigneForce) h += '<div class="alerte alerte-info" role="status"><p><b>Pas de réseau.</b> Tes saisies sont gardées sur ce téléphone et partiront au retour du réseau.</p></div>';
+  else if (E.msg) h += `<p class="texte-doux">${esc(E.msg)}</p>`;
+  h += `<div class="carte envois-tete"><div><b>${esc(r.texte)}</b><small>${g && !isNaN(g) ? 'Données ' + quand(g) : 'Pas encore de données'}${gs && !isNaN(gs) ? ' · montre lue ' + quand(gs) : ''}</small></div>` +
+    `<button type="button" class="btn btn-secondaire" data-act="sync"${E.occupe ? ' disabled' : ''}>${E.occupe ? 'Mise à jour…' : 'Mettre à jour'}</button></div>`;
+  const enFile = ET.visibles(E.actions).slice().reverse();
+  const brouillons = E.mu.brouillons.filter(b => ET.brouillonNonEnvoye(b));
+  h += '<h2 class="titre-section">En cours</h2>';
+  if (!enFile.length && !brouillons.length) h += vide('Rien en attente. Chaque saisie part dès qu’elle est faite.');
+  else {
+    h += '<ul class="liste">' +
+      brouillons.map(b => `<li><button type="button" class="ligne" data-act="mu-ouvrir" data-u="${esc(b.uid)}"><span class="ligne-t"><b>Muscu · ${esc(titreBrouillon(b))} · ${jl(b.date)}</b><small>Gardée sur ce téléphone : ouvre-la et touche « Envoyer »</small></span>${pastille('local')}</button></li>`).join('') +
+      enFile.map(a => { const e = ET.etatAction(a, opts); return `<li class="ligne ligne-statique"><span class="ligne-t"><b>${esc(libAction(a))}</b><small>Faite ${hm(a.created_at)}${a.envoye_at ? ' · envoyée ' + hm(a.envoye_at) : ''}</small></span>${pastille(e, { heure: a.envoye_at || a.created_at })}</li>`; }).join('') +
+      '</ul>';
+  }
+  const H = E.historique.filter(x => !x.ignore || x.resultat !== 'refuse');
+  h += '<h2 class="titre-section">Derniers envois</h2>';
+  if (!H.length) h += vide('Aucun envoi récent.');
+  else {
+    h += '<ul class="liste">' + H.map(x => {
+      if (x.resultat === 'refuse') {
+        const mu = x.type === 'strength_session';
+        return `<li class="ligne ligne-statique ligne-refus"><span class="ligne-t"><b>${esc(x.lib)}</b><small>Refusé ${hm(x.at)} : ${esc(x.message || 'raison non précisée')}. ${mu ? 'La séance reste sur ce téléphone.' : 'L’appli est revenue à l’état d’avant.'}</small>` +
+          `<span class="ligne-actions"><button type="button" class="btn btn-secondaire" data-act="env-refaire" data-id="${esc(x.id)}">${mu ? 'Ouvrir la séance' : 'Refaire'}</button><button type="button" class="btn btn-discret" data-act="env-ignorer" data-id="${esc(x.id)}">Ignorer</button></span></span>${pastille('refuse')}</li>`;
+      }
+      return `<li class="ligne ligne-statique"><span class="ligne-t"><b>${esc(x.lib)}</b><small>Pris en compte ${hm(x.at)}</small></span>${pastille('applique')}</li>`;
+    }).join('') + '</ul>';
+  }
+  return h + '</div>';
+}
+async function refaireEnvoi(id) {
+  const x = E.historique.find(h => h.id === id); if (!x) return;
+  if (x.type === 'strength_session') {
+    const b = E.mu.brouillons.find(y => y.action_id === id || (x.payload && y.uid === x.payload.uid));
+    x.ignore = true; await sauverHistorique();
+    if (b) { E.ecranPlein = null; E.vue = 'muscu'; return ouvrirBrouillon(b); }
+    return rendre();
+  }
+  x.ignore = true; await sauverHistorique();
+  await ajouterAction(x.type, x.payload);
+}
+async function ignorerEnvoi(id) {
+  const x = E.historique.find(h => h.id === id); if (!x) return;
+  x.ignore = true;
+  const b = x.type === 'strength_session' && E.mu.brouillons.find(y => y.action_id === id);
+  if (b) { b.erreur = null; await sauverMuscu(); }  // la séance reste sur le téléphone, « pas envoyée »
+  await sauverHistorique(); rendre();
+}
+function ouvrirEcranPlein(nom) {
+  fermer(); fermerFeuille();
+  if (E.ecranPlein !== nom) E.defilAvant = scrollY;
+  E.ecranPlein = E.ecranPlein === nom ? null : nom;  // même déclencheur : referme
+  rendre(); scrollTo({ top: E.ecranPlein ? 0 : E.defilAvant || 0 });
+}
+function fermerEcranPlein() { if (!E.ecranPlein) return; E.ecranPlein = null; rendre(); scrollTo({ top: E.defilAvant || 0 }); }
 
 // ---------- fenêtres ----------
 const fond = $('fond'), c = $('c');
@@ -283,26 +394,52 @@ function fermer(parHistorique) {
 }
 $('x').addEventListener('click', () => fermer());
 $('fen-retour').addEventListener('click', () => { E.pend = null; if (seanceCourante()) montrer(E.cur); else fermer(); });
-let bas = null;
-fond.addEventListener('pointerdown', e => { bas = e.target === fond ? [e.clientX, e.clientY] : null; });
-fond.addEventListener('pointerup', e => { if (bas && e.target === fond && Math.hypot(e.clientX - bas[0], e.clientY - bas[1]) < 5) fermer(); bas = null; });
+// Clic extérieur : seulement un geste qui commence et finit sur le fond, même pointeur, sans glissement (< 5 px).
+function fermetureExterieure(fondEl, fermerFn) {
+  let bas = null;
+  fondEl.addEventListener('pointerdown', e => { bas = e.target === fondEl ? { id: e.pointerId, x: e.clientX, y: e.clientY } : null; });
+  fondEl.addEventListener('pointercancel', () => { bas = null; });
+  fondEl.addEventListener('pointerup', e => {
+    if (bas && e.pointerId === bas.id && e.target === fondEl && Math.hypot(e.clientX - bas.x, e.clientY - bas.y) < 5) fermerFn();
+    bas = null;
+  });
+}
+fermetureExterieure(fond, () => fermer());
 addEventListener('popstate', () => { if (ouverte) fermer(true); });
+
+// ---------- feuille de confirmation (bas d'écran) : croix, Échap, clic extérieur, bouton retour ----------
+const ffond = $('feuille-fond');
+let feuilleOuverte = false, feuilleFocus = null;
+function ouvrirFeuille(titre, html) {
+  $('feuille-titre').textContent = titre;
+  $('feuille-c').innerHTML = html;
+  if (!feuilleOuverte) feuilleFocus = document.activeElement;
+  feuilleOuverte = true; ffond.hidden = false;
+  $('feuille').focus();
+}
+function fermerFeuille() {
+  if (!feuilleOuverte) return;
+  feuilleOuverte = false; ffond.hidden = true; $('feuille-c').innerHTML = '';
+  if (feuilleFocus && feuilleFocus.isConnected) feuilleFocus.focus();
+}
+$('feuille-x').addEventListener('click', fermerFeuille);
+fermetureExterieure(ffond, fermerFeuille);
 
 function montrer(i, versRessenti) {
   const M = E.M; if (!M || i < 0 || i >= M.S.length) return;
   const meme = E.cur === i && E.ecran === 'detail';
-  if (E.cur !== i) { E.saisie = {}; E.edition = false; E.onglet = null; E.confirmSuppr = false; }
+  if (E.cur !== i) { E.saisie = {}; E.edition = false; E.onglet = null; }
   E.cur = i;
   if (versRessenti) E.onglet = 'real';
   ouvrir(detail(M, M.S[i], ctxDetail()), meme && !versRessenti);
   E.ecran = 'detail';
-  // « ressenti ? » : la fiche s'ouvre défilée sur le formulaire
+  // séance sans ressenti : la fiche s'ouvre défilée sur le formulaire
   if (versRessenti) {
     const f = $('ressenti'), fen = c.parentNode;
     if (f) fen.scrollTop += f.getBoundingClientRect().top - fen.getBoundingClientRect().top - $('fen-barre').offsetHeight - 8;
   }
 }
-const ctxDetail = () => ({ saisie: E.saisie, envoyes: E.actions, debriefs: E.debriefs, ressentis: E.ressentis, edition: E.edition, onglet: E.onglet, confirmSuppr: E.confirmSuppr });
+const ctxDetail = () => ({ saisie: E.saisie, envoyes: E.actions, debriefs: E.debriefs, ressentis: E.ressentis, edition: E.edition, onglet: E.onglet });
 const seanceCourante = () => (E.M && E.cur >= 0 ? E.M.S[E.cur] : null);
 
 // ---------- déplacer / intervertir ----------
@@ -319,13 +456,13 @@ function apercu(op) {
   ouvrir(`<h3 id="fen-titre">Aperçu</h3><div class="m">${esc(lib)}</div><div class="ap"><table>` +
     [...sem].sort((x, y) => x - y).map(n => `<tr><td><b>S${M0.W[n].n}</b></td><td>${fk(M0.W[n].km)} → <b>${fk(M1.W[n].km)}</b> km</td><td>${M0.W[n].nr} → ${M1.W[n].nr} sorties</td></tr>`).join('') + '</table>' +
     (nouv.length ? nouv.map(x => `<div class="al2">⚠ ${esc(x)}</div>`).join('') : '<div class="ok2">Aucune nouvelle alerte</div>') +
-    '</div><div class="m">Appliqué tout de suite ici, en attente du PC jusqu’au prochain instantané.</div>' +
-    '<div class="act"><button class="bt2 pri" data-act="valider">Valider</button><button class="bt2" data-act="annuler">Annuler</button></div>');
+    '</div><div class="m">Appliqué tout de suite ici, puis envoyé.</div>' +
+    '<div class="act"><button class="btn btn-principal" data-act="valider">Valider</button><button class="btn btn-secondaire" data-act="annuler">Annuler</button></div>');
 }
 
-// Déplacement sans nouvelle alerte : appliqué tout de suite, bandeau « Déplacé · Annuler » quelques secondes (l'envoi
-// au PC attend la fin du bandeau) ; avec une alerte : la fenêtre d'aperçu, qui demande de valider.
-const RETENUE = 6000;
+// Déplacement sans nouvelle alerte : appliqué et envoyé tout de suite, bandeau « Déplacé · Annuler » 5 s (annuler
+// retire l'action si elle n'est pas partie, sinon envoie le mouvement inverse) ; avec une alerte : la fenêtre d'aperçu.
+const BANDEAU_MS = 5000;
 function simuler(op) {
   const pend = E.actions.filter(a => a.type === 'move_session' || a.type === 'swap_sessions').concat([{ id: 'apercu', ...op }]);
   return construire(E.snap, pend, DEMO && E.snap.today ? { T: E.snap.today.date } : {});
@@ -333,60 +470,56 @@ function simuler(op) {
 async function deplacerOuApercu(op) {
   if (nouvellesAlertes(E.M, simuler(op)).length) return apercu(op);
   fermer();
-  const a = { id: C.uuid(), created_at: isoLocal(new Date()), type: op.type, payload: op.payload, etat: 'a_envoyer', retenu: Date.now() + RETENUE };
-  E.actions.push(a);
-  await sauverActions();
-  modele(); rendre();
-  bandeau(op.type === 'swap_sessions' ? 'Interverti' : 'Déplacé', libAction(a), a);
-  setTimeout(async () => { if (E.actions.includes(a) && a.retenu) { delete a.retenu; await sauverActions(); synchroniser(); } }, RETENUE);
+  const a = await ajouterAction(op.type, op.payload);
+  bandeau(op.type === 'swap_sessions' ? 'Interverti' : 'Déplacé', libAction(a), { lib: 'Annuler', act: 'dep-annuler', id: a.id });
 }
+// Bandeau du bas : la dernière action seulement, avec son bouton éventuel (« Annuler », « Envoyer ») et une croix.
 let bandeauTm = null;
-function bandeau(titre, lib, a) {
-  let b = $('bandeau');
-  if (!b) { b = document.createElement('div'); b.id = 'bandeau'; b.className = 'bandeau'; b.setAttribute('role', 'status'); document.body.appendChild(b); }
-  b.innerHTML = `<span><b>${esc(titre)}</b> · ${esc(lib)}</span><button type="button" data-act="dep-annuler" data-id="${a.id}">Annuler</button>`;
+function bandeau(titre, lib, bouton) {
+  const b = $('bandeau');
+  b.innerHTML = `<span><b>${esc(titre)}</b>${lib ? ' · ' + esc(lib) : ''}</span>` +
+    (bouton ? `<button type="button" class="bandeau-act" data-act="${bouton.act}" data-id="${esc(bouton.id)}">${esc(bouton.lib)}</button>` : '') +
+    '<button type="button" class="x" data-act="bandeau-x" aria-label="Fermer le message">×</button>';
   b.hidden = false;
-  clearTimeout(bandeauTm); bandeauTm = setTimeout(() => { b.hidden = true; }, RETENUE);
+  clearTimeout(bandeauTm); bandeauTm = setTimeout(() => { b.hidden = true; }, BANDEAU_MS);
 }
+const masquerBandeau = () => { clearTimeout(bandeauTm); $('bandeau').hidden = true; };
 async function annulerDeplacement(id) {
-  const b = $('bandeau'); if (b) b.hidden = true;
+  masquerBandeau();
   if (E.al.annuler[id]) { const f = E.al.annuler[id]; delete E.al.annuler[id]; return f(); }
+  if (E.mu.annuler && E.mu.annuler.id === id) { const b = E.mu.annuler.b; E.mu.annuler = null; E.mu.brouillons.unshift(b); await sauverMuscu(); return rendre(); }
   const a = E.actions.find(x => x.id === id);
-  if (a && (a.type === 'delete_session' || a.type === 'delete_strength_session')) {
-    // suppression retenue pendant le bandeau : rien n'est parti, on la retire (et le brouillon muscu revient)
-    if (a.etat === 'a_envoyer') E.actions = E.actions.filter(x => x !== a);
-    if (E.supprimes[id]) { E.mu.brouillons.unshift(E.supprimes[id]); delete E.supprimes[id]; await sauverMuscu(); }
-    await sauverActions(); modele(); rendre(); return;
-  }
   if (a && a.etat === 'a_envoyer') E.actions = E.actions.filter(x => x !== a);
-  else if (a) { const inv = opInverse(a); E.actions.push({ id: C.uuid(), created_at: isoLocal(new Date()), type: inv.type, payload: inv.payload, etat: 'a_envoyer' }); }
+  else if (a || E.historique.some(h => h.id === id)) {
+    const src = a || E.historique.find(h => h.id === id);
+    const inv = opInverse(src);
+    if (inv) return ajouterAction(inv.type, inv.payload);
+  }
   await sauverActions(); modele(); rendre();
-  if (a && a.etat !== 'a_envoyer') synchroniser();
 }
 
-// Action retenue quelques secondes (bandeau « … · Annuler ») avant de partir au PC (D75 : suppressions).
-async function retenir(type, payload, titre, lib) {
-  const a = { id: C.uuid(), created_at: isoLocal(new Date()), type, payload, etat: 'a_envoyer', retenu: Date.now() + RETENUE };
-  E.actions.push(a);
-  await sauverActions(); modele(); rendre();
-  bandeau(titre, lib, a);
-  setTimeout(async () => { if (E.actions.includes(a) && a.retenu) { delete a.retenu; delete E.supprimes[a.id]; await sauverActions(); synchroniser(); } }, RETENUE);
-  return a;
+// Suppressions : actions rares et sans retour possible côté données → confirmation qui nomme l'acte, puis envoi
+// immédiat (jamais d'envoi différé avec compte à rebours).
+function confirmerSuppression(titre, texte, act) {
+  ouvrirFeuille(titre, `<p>${esc(texte)}</p><div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="${act}">Supprimer</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>`);
 }
 async function supprimerSeance(s) {
-  E.confirmSuppr = false; fermer();
-  await retenir('delete_session', { session_id: s.id, from_date: s.d }, 'Supprimée', nomSeance(s));
+  fermerFeuille(); fermer();
+  await ajouterAction('delete_session', { session_id: s.id, from_date: s.d });
+  bandeau('Supprimée', nomSeance(s));
 }
 async function supprimerMuscu(b) {
+  fermerFeuille();
   E.mu.brouillons = E.mu.brouillons.filter(x => x !== b); E.mu.cur = null;
-  const envoi = E.actions.find(a => a.id === b.action_id && a.etat === 'a_envoyer' && !a.retenu);
+  const envoi = E.actions.find(a => a.id === b.action_id && a.etat === 'a_envoyer');
   if (envoi && b.session_id == null) {
-    // jamais parti du téléphone : rien à demander au PC
-    E.actions = E.actions.filter(a => a !== envoi); await sauverActions(); await sauverMuscu(); modele(); return muRendre(true);
+    // jamais parti du téléphone : rien à demander, l'action est simplement retirée
+    E.actions = E.actions.filter(a => a !== envoi); await sauverActions(); await sauverMuscu(); modele();
+    bandeau('Supprimée', 'Muscu · ' + titreBrouillon(b)); return muRendre(true);
   }
   await sauverMuscu();
-  const a = await retenir('delete_strength_session', { session_id: b.session_id, uid: b.uid }, 'Supprimée', 'Muscu · ' + MU.libTyp(E.snap, b.typ));
-  E.supprimes[a.id] = b;
+  await ajouterAction('delete_strength_session', { session_id: b.session_id, uid: b.uid });
+  bandeau('Supprimée', 'Muscu · ' + titreBrouillon(b));
   muRendre(true);
 }
 function ouvrirEdition(s) { E.cur = s.i; ouvrir(dlgEdition(s)); }
@@ -418,16 +551,16 @@ function dlgDeplacer(s, n) {
       const d = addD(w.ws, j), o = M.S.filter(x => x.d === d && x.id !== s.id);
       const off = !opDeplacement(M, s, d);
       const libre = !off && !o.length;
-      return `<button class="bt2${libre ? ' libre' : ''}" data-act="dep-ok" data-d="${d}"${off ? ' disabled' : ''}>${jl(d)} <small>· ${d === s.d ? 'actuellement' : o.length ? o.map(x => esc(x.sp === 'r' ? x.t : x.lab)).join(', ') : '<b>libre</b>'}</small></button>`;
-    }).join('') + '</div><div class="act"><button class="bt2" data-act="retour">Retour</button></div>');
+      return `<button class="btn btn-secondaire${libre ? ' libre' : ''}" data-act="dep-ok" data-d="${d}"${off ? ' disabled' : ''}>${jl(d)} <small>· ${d === s.d ? 'actuellement' : o.length ? o.map(x => esc(x.sp === 'r' ? x.t : x.lab)).join(', ') : '<b>libre</b>'}</small></button>`;
+    }).join('') + '</div><div class="act"><button class="btn btn-secondaire" data-act="retour">Retour</button></div>');
 }
 function dlgIntervertir(s, n) {
   const M = E.M; n = Math.max(0, Math.min(M.W.length - 1, n)); const w = M.W[n];
   const o = M.S.filter(x => x.w === n && opInterversion(M, s, x));
   ouvrir(`<h3 id="fen-titre">Intervertir · ${esc(nomSeance(s))}</h3>` +
     `<div class="titre-vue" style="margin-top:10px"><span class="fl2"><button data-act="int-w" data-n="${n - 1}" aria-label="Semaine précédente"${n <= 0 ? ' disabled' : ''}>‹</button><button data-act="int-w" data-n="${n + 1}" aria-label="Semaine suivante"${n >= M.W.length - 1 ? ' disabled' : ''}>›</button></span><div><b>Semaine ${w.n}</b></div></div><div class="lst">` +
-    (o.length ? o.map(x => `<button class="bt2" data-act="int-ok" data-b="${x.id}">${jl(x.d)} · ${esc(nomSeance(x))}</button>`).join('') : '<p class="m">Aucune séance à venir cette semaine.</p>') +
-    '</div><div class="act"><button class="bt2" data-act="retour">Retour</button></div>');
+    (o.length ? o.map(x => `<button class="btn btn-secondaire" data-act="int-ok" data-b="${x.id}">${jl(x.d)} · ${esc(nomSeance(x))}</button>`).join('') : '<p class="m">Aucune séance à venir cette semaine.</p>') +
+    '</div><div class="act"><button class="btn btn-secondaire" data-act="retour">Retour</button></div>');
 }
 
 // ---------- ressenti ----------
@@ -442,9 +575,9 @@ async function envoyerRessenti(s) {
 }
 function ressentiJour() {
   const env = E.actions.filter(a => a.type === 'feeling' && a.payload && a.payload.session_id == null && a.payload.date === E.M.T).pop();
-  if (env) return { ...env.payload, statut: statutEnvoi(env) };
+  if (env) return { ...env.payload, etat: ET.etatAction(env, { enCours: E.occupe }) };
   const loc = E.ressentis['j' + E.M.T];
-  return loc ? { ...loc, statut: 'enregistré' } : null;
+  return loc ? { ...loc, etat: null } : null;
 }
 function dlgJour(garder) {
   E.saisieJour = E.saisieJour || {};
@@ -464,7 +597,10 @@ function muscuDuJour() {
 }
 function vMuscu() {
   const b = brouillon();
-  return b ? MU.editeur(b, E.snap, { ...E.mu, actions: E.actions }) : MU.accueil(E.snap, E.mu.brouillons, { ...E.mu, actions: E.actions, prevu: muscuDuJour() });
+  const ctx = { ...E.mu, actions: E.actions, enCours: E.occupe };
+  if (b) return MU.editeur(b, E.snap, ctx);
+  const recents = new Set(E.historique.filter(h => h.type === 'strength_session' && ET.etatHistorique(h) === 'applique').map(h => h.payload && h.payload.uid));
+  return MU.accueil(E.snap, E.mu.brouillons, { ...ctx, prevu: muscuDuJour(), recents });
 }
 // Typologie d'une séance muscu du plan : même titre, sinon même partie du corps (« Muscu pecs et épaules » → Pecs).
 function typologiePour(s) {
@@ -478,16 +614,31 @@ function saisirSeance(s) {
   ouvrirBrouillon(MU.nouveau(C.uuid(), s.d <= aujourdhui() ? s.d : aujourdhui(), typ, E.snap));
 }
 function retouche(b) { b.touche = true; b.modifie = Date.now(); if (b.etat === 'envoye') b.etat = 'local'; b.erreur = null; }
-function muRendre(haut) { E.mu.confirmer = false; rendre(true); if (haut) scrollTo({ top: 0 }); }
+function muRendre(haut) { rendre(true); if (haut) scrollTo({ top: 0 }); }
 function ouvrirBrouillon(b) {
   if (!E.mu.brouillons.includes(b)) E.mu.brouillons.unshift(b);
-  E.mu.cur = b.uid; E.mu.choix = false; E.mu.libre = false;
+  E.vue = 'muscu'; E.ecranPlein = null;
+  E.mu.cur = b.uid; E.mu.choix = false; E.mu.menu = null;
   sauverMuscu(); muRendre(true);
 }
+// « Envoyer » : jamais bloqué par des séries reprises de la dernière fois et pas cochées ; on demande quoi en faire.
+function demanderEnvoiMuscu(b) {
+  if (!b || MU.sansSaisie(b)) return;
+  const nc = MU.nonCochees(b);
+  if (!nc) return envoyerMuscu(b);
+  const aucune = MU.vide(b);
+  ouvrirFeuille(`${nc} série${nc > 1 ? 's' : ''} pas cochée${nc > 1 ? 's' : ''}`,
+    `<p>${aucune ? 'Aucune série n’est cochée comme faite.' : 'Les séries cochées partent ; que faire des autres ?'}</p><div class="actions-col">` +
+    `<button type="button" class="btn btn-principal btn-large" data-act="mu-env-tout" data-u="${esc(b.uid)}">Les compter comme faites et envoyer</button>` +
+    (aucune ? '' : `<button type="button" class="btn btn-secondaire btn-large" data-act="mu-env-cochees" data-u="${esc(b.uid)}">Envoyer seulement les cochées</button>`) +
+    '<button type="button" class="btn btn-discret btn-large" data-act="feuille-fermer">Revenir à la séance</button></div>');
+}
 async function envoyerMuscu(b) {
+  fermerFeuille();
   const p = MU.payload(b);
   if (!p.exercises.length) return;
-  b.etat = 'envoye'; b.erreur = null; E.mu.cur = null;
+  b.etat = 'envoye'; b.erreur = null; b.touche = false;
+  if (E.mu.cur === b.uid) E.mu.cur = null;
   // renvoi d'un brouillon dont l'envoi précédent n'est pas parti : la même action, mise à jour
   const r = remplacerOuAjouter(E.actions, { id: C.uuid(), created_at: isoLocal(new Date()), type: 'strength_session', payload: p, etat: 'a_envoyer' });
   E.actions = r.actions;
@@ -496,13 +647,30 @@ async function envoyerMuscu(b) {
   modele(); muRendre(true);
   synchroniser();
 }
+// Sortie de l'éditeur (« ‹ », onglet, bouton retour) : un brouillon jamais touché est jeté (rien n'a été saisi) ;
+// une saisie pas envoyée reste sur le téléphone, et on le dit, avec « Envoyer » à portée de pouce.
+function quitterEditeur() {
+  const b = brouillon();
+  E.mu.cur = null; E.mu.choix = false; E.mu.menu = null;
+  if (b && !b.touche && b.etat === 'local' && !b.erreur) E.mu.brouillons = E.mu.brouillons.filter(x => x !== b);
+  else if (b && ET.brouillonNonEnvoye(b)) bandeau('Pas envoyée', titreBrouillon(b) + ' · gardée sur ce téléphone', { lib: 'Envoyer', act: 'mu-env-u', id: b.uid });
+  sauverMuscu();
+}
 function ajoutExercice(nom) {
   const b = brouillon(); if (!b || !nom) return;
   MU.ajouterExercice(b, nom, E.snap); retouche(b);
   if (!MU.liste(E.snap, b.typ, E.mu.perso).includes(nom)) (E.mu.perso[b.typ] = E.mu.perso[b.typ] || []).push(nom);
-  E.mu.libre = false; sauverMuscu(); muRendre();
+  sauverMuscu(); muRendre();
 }
-function majEnvoi(b) { const env = $('vue').querySelector('[data-act="mu-env"]'); if (env) env.disabled = MU.vide(b); }
+// Bouton « Envoyer » et message d'avant envoi tenus à jour sans re-rendu (le clavier reste ouvert).
+function majEnvoi(b) {
+  const v = $('vue'), env = v.querySelector('[data-act="mu-env"]'), nc = v.querySelector('.mu-nc');
+  if (env) env.disabled = MU.sansSaisie(b);
+  if (nc) nc.textContent = MU.avantEnvoi(b);
+  const st = v.querySelector('.mu-statut'); if (st) st.innerHTML = pastille(ET.etatBrouillon(b, E.actions));
+  entete(); barreOnglets();
+}
+const parUid = u => E.mu.brouillons.find(x => x.uid === u);
 function agirMuscu(a, t) {
   const b = brouillon(), i = +t.dataset.e, j = +t.dataset.s, B = MU.bloc(E.snap) || {};
   switch (a) {
@@ -512,16 +680,19 @@ function agirMuscu(a, t) {
       const typ = (B.typologies || []).find(x => x.title === t.dataset.t); if (!typ) return;
       return ouvrirBrouillon(MU.nouveau(C.uuid(), aujourdhui(), typ, E.snap));
     }
-    case 'mu-ouvrir': { const x = E.mu.brouillons.find(y => y.uid === t.dataset.u); return x && ouvrirBrouillon(x); }
+    case 'mu-ouvrir': { const x = parUid(t.dataset.u); return x && ouvrirBrouillon(x); }
     case 'mu-editer': {
       const s = (B.sessions || []).find(x => x.id === +t.dataset.id); if (!s) return;
-      if (ouverte) { fermer(); E.vue = 'muscu'; }  // depuis la fiche d'une séance : « Modifier la saisie »
+      if (ouverte) fermer();  // depuis la fiche d'une séance : « Modifier la saisie »
       return ouvrirBrouillon(MU.depuisSeance(s, C.uuid(), B.typologies));
     }
-    case 'mu-fermer':
+    case 'mu-fermer': {
       // séance du PC ouverte puis refermée sans changement : rien à garder sur le téléphone
-      if (b && b.session_id != null && !b.touche && b.etat === 'local') { E.mu.brouillons = E.mu.brouillons.filter(x => x !== b); sauverMuscu(); }
-      E.mu.cur = null; E.mu.choix = false; return muRendre(true);
+      if (b && b.session_id != null && !b.touche && b.etat === 'local') E.mu.brouillons = E.mu.brouillons.filter(x => x !== b);
+      quitterEditeur(); return muRendre(true);
+    }
+    case 'mu-menu': E.mu.menu = E.mu.menu === i ? null : i; return muRendre();
+    case 'mu-det': if (b) { const e = b.ex[i]; e.det = !(e.det || e.sets.some(x => x.rir != null)); if (!e.det) e.sets.forEach(x => { x.rir = null; }); sauverMuscu(); muRendre(); } return;
     case 'mu-pm': {
       if (!b) return;
       const x = b.ex[i].sets[j], f = t.dataset.f;
@@ -534,7 +705,9 @@ function agirMuscu(a, t) {
     case 'mu-ok': {
       if (!b) return;
       const x = b.ex[i].sets[j]; x.ok = !MU.cochee(x);
-      retouche(b); sauverMuscu(); return muRendre();
+      // retour immédiat sans re-rendu (le défilement ne bouge pas)
+      t.setAttribute('aria-checked', String(x.ok)); t.closest('.serie').classList.toggle('fait', x.ok);
+      retouche(b); sauverMuscu(); return majEnvoi(b);
     }
     case 'mu-kind': {
       if (!b) return;
@@ -545,38 +718,28 @@ function agirMuscu(a, t) {
     case 'mu-chrono': if (b) { MU.basculerChrono(b, i, E.snap); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-s-add': if (b) { MU.ajouterSerie(b, i); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-s-x': if (b) { b.ex[i].sets.splice(j, 1); retouche(b); sauverMuscu(); muRendre(); } return;
-    case 'mu-ex-x': if (b) { b.ex.splice(i, 1); retouche(b); sauverMuscu(); muRendre(); } return;
-    case 'mu-libre-ok': { const v = ($('vue').querySelector('[data-mu="libre"]') || {}).value; return ajoutExercice((v || '').trim()); }
-    case 'mu-env': return b && envoyerMuscu(b);
+    case 'mu-ex-x': if (b) { b.ex.splice(i, 1); E.mu.menu = null; retouche(b); sauverMuscu(); muRendre(); } return;
+    case 'mu-env': return demanderEnvoiMuscu(b);
+    case 'mu-env-u': { masquerBandeau(); return demanderEnvoiMuscu(parUid(t.dataset.id)); }
+    case 'mu-env-tout': { const x = parUid(t.dataset.u); if (!x) return fermerFeuille(); MU.cocherTout(x); return envoyerMuscu(x); }
+    case 'mu-env-cochees': { const x = parUid(t.dataset.u); return x ? envoyerMuscu(x) : fermerFeuille(); }
     case 'mu-suppr': {
       if (!b) return;
-      const lib = MU.enregistree(b) ? 'Supprimer la séance' : 'Supprimer le brouillon';
-      if (!E.mu.confirmer) { E.mu.confirmer = true; t.textContent = 'Oui, supprimer'; setTimeout(() => { E.mu.confirmer = false; if (t.isConnected) t.textContent = lib; }, 5000); return; }
-      E.mu.confirmer = false;
-      if (MU.enregistree(b)) return supprimerMuscu(b);
-      E.mu.brouillons = E.mu.brouillons.filter(x => x !== b); E.mu.cur = null; sauverMuscu(); return muRendre(true);
+      if (MU.enregistree(b)) return confirmerSuppression('Supprimer cette séance ?', `${titreBrouillon(b)} du ${jl(b.date)} sera retirée de tes données.`, 'mu-suppr-ok');
+      // brouillon jamais envoyé : suppression immédiate, « Annuler » le rétablit
+      E.mu.brouillons = E.mu.brouillons.filter(x => x !== b); E.mu.cur = null; sauverMuscu();
+      E.mu.annuler = { id: C.uuid(), b };
+      bandeau('Brouillon supprimé', titreBrouillon(b), { lib: 'Annuler', act: 'dep-annuler', id: E.mu.annuler.id });
+      return muRendre(true);
     }
+    case 'mu-suppr-ok': return b && supprimerMuscu(b);
   }
 }
 function saisieMuscu(t, change) {
   const b = brouillon(); if (!b) return;
   const f = t.dataset.mu, i = +t.dataset.e, j = +t.dataset.s;
-  if (f === 'libre') return;
-  if (f === 'filtre') {  // recherche dans la liste d'ajout : seules les options sont reconstruites (le clavier reste ouvert)
-    const sel = $('vue').querySelector('[data-mu="ajout"]');
-    if (sel) sel.innerHTML = MU.optionsAjout(E.snap, b, E.mu.perso, t.value);
-    return;
-  }
   if (f === 'haltere') { if (change) { MU.basculerHaltere(b, i); retouche(b); sauverMuscu(); muRendre(); } return; }
   if (f === 'rir') { if (!change) return; b.ex[i].sets[j].rir = MU.lireRir(t.value); retouche(b); sauverMuscu(); return; }
-  if (f === 'ajout') {
-    if (!change || !t.value) return;
-    const v = t.value; t.value = '';
-    if (v !== '__libre') return ajoutExercice(v);
-    E.mu.libre = true; muRendre();
-    const l = $('vue').querySelector('[data-mu="libre"]'); if (l) l.focus();
-    return;
-  }
   if (f === 'typ') {
     if (!change) return;
     const old = (MU.bloc(E.snap).typologies || []).find(x => x.title === b.typ);
@@ -587,22 +750,6 @@ function saisieMuscu(t, change) {
   else if (f === 'exnote') b.ex[i].note = t.value;
   else if (f === 'title' || f === 'note' || f === 'date') { if (f === 'date' && !t.value) return; b[f] = t.value; }
   retouche(b); sauverMuscu(); majEnvoi(b);
-  if (change && (f === 'reps' || f === 'load_kg' || f === 'duration_s')) majIgnores(b);
-}
-// Avertissement « N exercices sans série seront ignorés » tenu à jour sans re-rendu (le clavier reste ouvert).
-function majIgnores(b) {
-  const n = MU.sansSerie(b), el = $('vue').querySelector('.mu-ign');
-  if (!n || MU.vide(b)) { if (el) el.remove(); return; }
-  const t = `${n} exercice${n > 1 ? 's' : ''} sans série ${n > 1 ? 'seront ignorés' : 'sera ignoré'} à l’envoi`;
-  majNonCochees(b);
-  if (el) el.textContent = t;
-  else { const act = $('vue').querySelector('.mu-act'); if (act) act.insertAdjacentHTML('beforebegin', `<div class="m mu-ign" role="status">${t}</div>`); }
-}
-
-function majNonCochees(b) {
-  const el = $('vue').querySelector('.mu-nc'); if (!el) return;
-  const n = MU.nonCochees(b);
-  el.textContent = n ? `${n} série${n > 1 ? 's' : ''} non cochée${n > 1 ? 's' : ''} : ${n > 1 ? 'elles ne seront pas comptées' : 'elle ne sera pas comptée'}` : MU.vide(b) ? 'Coche les séries faites pour les enregistrer' : '';
 }
 
 // ---------- alimentation (D78) ----------
@@ -623,7 +770,7 @@ function itemAlim(N, cible) {
 function ouvrirAlim(N, garder) {
   ouvrir(AL.fenSaisie(N, E.al.dlg, alimT()), garder);
   E.ecran = 'alim';
-  if (!garder && !E.al.dlg.cible && !E.al.dlg.food && !E.al.dlg.rapide) { const q = $('al-q'); if (q) q.focus(); }
+  if (!garder && !E.al.dlg.cible && !E.al.dlg.food && !E.al.dlg.rapide) { const q = $('cb-al-q'); if (q) q.focus(); }
 }
 // Saisie d'alimentation : enregistrée tout de suite sur le téléphone, affichée en attendant l'accusé du PC ; une
 // correction d'une saisie pas encore partie la remplace (AL.fusionner). `retenu` (ms) : l'envoi attend (eau : on
@@ -719,23 +866,40 @@ function saisieAlim(t) {
   const st = E.al.dlg; if (!st) return;
   st[t.dataset.al] = t.value;
   const N = alimN(); if (!N) return;
-  if (t.dataset.al === 'q') { const r = $('al-res'); if (r) r.innerHTML = AL.listeAliments(N, st.q); return; }
   majSaisieAlim(N);
 }
+// Champs de recherche (composant commun, js/recherche.js) : ajout d'exercice, choix d'un aliment.
+const SANS = { items: [], autres: 0, total: 0, exact: true, vide: '' };
+RC.enregistrer('mu-ajout', {
+  etiquette: 'Exercices',
+  source: q => { const b = brouillon(); return b ? MU.sourceAjout(E.snap, b, E.mu.perso, q) : SANS; },
+  choisir: x => ajoutExercice(x.creer != null ? x.creer : x.id),
+});
+RC.enregistrer('al-q', {
+  etiquette: 'Aliments',
+  saisie: q => { if (E.al.dlg) E.al.dlg.q = q; },
+  source: q => { const N = alimN(); return N && !N.erreur ? AL.sourceAliments(N, q) : SANS; },
+  choisir: x => {
+    const N = alimN(), dl = E.al.dlg; if (!N || !dl) return;
+    E.al.dlg = x.creer != null ? { ...dl, rapide: true, food: null, nom: x.creer } : AL.choixAliment(N, dl, x.id);
+    ouvrirAlim(N, true);
+  },
+});
+RC.installer(document);
 
 // ---------- retours sur l'appli (D75) ----------
 const ECRANS = ['Aujourd\'hui', 'Planning', 'Fiche de séance', 'Muscu', 'Alimentation', 'Réglages', 'Autre'];
 function statutRetour(r) {
   const a = E.actions.find(x => x.id === r.id);
-  return a ? (a.etat === 'a_envoyer' ? 'à partager' : 'partagé, en attente du PC') : 'enregistré sur le PC';
+  return pastille(a ? ET.etatAction(a, { enCours: E.occupe }) : 'applique', { texte: a ? null : 'Reçu' });
 }
 function sectionRetours() {
   const r = E.retourSaisie;
-  return '<section class="retours"><h2>Retours sur l’appli</h2><p class="m">Ce qui gêne, ce qui manque, une idée : ajouté sur le PC à la liste des retours.</p>' +
-    `<div class="fm"><label for="rt-txt">Ton retour</label><textarea id="rt-txt" rows="3" maxlength="4000" data-rt="text">${esc(r.text)}</textarea>` +
-    `<label for="rt-scr">Écran concerné (facultatif)</label><select id="rt-scr" data-rt="screen"><option value="">—</option>${ECRANS.map(x => `<option${x === r.screen ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>` +
-    `<div class="act col"><button class="bt2 pri large" type="button" data-act="rt-env"${r.text.trim() ? '' : ' disabled'}>Envoyer le retour</button></div></div>` +
-    (E.retours.length ? '<ul class="acts">' + E.retours.slice().reverse().map(x => `<li><span>${esc(x.text)}<small> · ${jl(x.date)}${x.screen ? ' · ' + esc(x.screen) : ''}</small></span><span class="n">${statutRetour(x)}</span></li>`).join('') + '</ul>' : '') +
+  return '<section class="reglages-bloc"><h2 class="titre-section">Retours sur l’appli</h2><p class="texte-doux">Ce qui gêne, ce qui manque, une idée : ajouté à la liste des retours.</p>' +
+    `<label class="champ"><span>Ton retour</span><textarea id="rt-txt" rows="3" maxlength="4000" data-rt="text">${esc(r.text)}</textarea></label>` +
+    `<label class="champ"><span>Écran concerné (facultatif)</span><select id="rt-scr" data-rt="screen"><option value="">—</option>${ECRANS.map(x => `<option${x === r.screen ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>` +
+    `<button class="btn btn-principal btn-large" type="button" data-act="rt-env"${r.text.trim() ? '' : ' disabled'}>Envoyer le retour</button>` +
+    (E.retours.length ? '<ul class="liste">' + E.retours.slice().reverse().map(x => `<li class="ligne ligne-statique"><span class="ligne-t"><b>${esc(x.text)}</b><small>${jl(x.date)}${x.screen ? ' · ' + esc(x.screen) : ''}</small></span>${statutRetour(x)}</li>`).join('') + '</ul>' : '') +
     '</section>';
 }
 async function envoyerRetour() {
@@ -748,31 +912,40 @@ async function envoyerRetour() {
 }
 
 // ---------- réglages / premier lancement ----------
+// Connexion : vocabulaire de l'utilisateur (compte, espace de données, profil, clé d'accès) ; une fois configurée, elle
+// est repliée (on y revient rarement).
 function ecranReglages() {
   const c0 = E.cfg || (DEMO ? { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo', identifiant: '' } : { owner: Q.get('owner') || '', repo: Q.get('repo') || '', identifiant: Q.get('identifiant') || '' });
-  return `<div class="accueil"><h1>${E.cfg ? 'Réglages' : 'Premier lancement'}</h1>` +
-    '<p class="m">Le jeton et la phrase secrète restent sur ce téléphone. La phrase n’est jamais envoyée.</p>' +
-    '<form class="fm" id="f-cfg" autocomplete="off">' +
-    `<label for="f-owner">Propriétaire GitHub</label><input type="text" id="f-owner" value="${esc(c0.owner || '')}" autocapitalize="off" spellcheck="false">` +
-    `<label for="f-repo">Dépôt de données (privé)</label><input type="text" id="f-repo" value="${esc(c0.repo || 'coach-donnees')}" autocapitalize="off" spellcheck="false">` +
-    `<label for="f-id">Identifiant (dossier du profil dans le dépôt, ex. maxime)</label><input type="text" id="f-id" value="${esc(c0.identifiant || '')}" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="vide : ancien emplacement (racine)">` +
-    (E.cfg && !E.cfg.identifiant && !DEMO ? '<p class="m">Ce téléphone lit encore la racine du dépôt (ancien emplacement). Renseigner l’identifiant du profil puis « Tester et enregistrer ».</p>' : '') +
-    `<label for="f-token">Jeton GitHub (fine-grained, Contents lecture et écriture sur ce dépôt seul)</label><input type="password" id="f-token" value="${esc(c0.token || '')}" autocapitalize="off" spellcheck="false">` +
-    `<label for="f-phrase">Phrase secrète</label><input type="password" id="f-phrase" value="${esc(c0.phrase || '')}" autocapitalize="off" spellcheck="false">` +
-    '<div class="act"><button class="bt2 pri" type="button" data-act="cfg-test">Tester et enregistrer</button>' + (E.cfg ? '<button class="bt2" type="button" data-act="cfg-retour">Retour</button>' : '') + '</div>' +
-    '<div class="res" id="cfg-res" role="status"></div></form>' +
-    (E.cfg ? sectionRetours() : '') +
-    '<div class="danger"><button class="bt2 rouge" type="button" data-act="effacer">Tout effacer de ce téléphone</button></div></div>';
+  const champ = (id, lib, val, type, aide, extra) => `<label class="champ" for="${id}"><span>${lib}</span><input type="${type}" id="${id}" value="${esc(val || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"${extra || ''}>${aide ? `<small>${aide}</small>` : ''}</label>`;
+  const form = '<form id="f-cfg" autocomplete="off" class="reglages-form">' +
+    (E.cfg ? '' : '<p class="texte-doux">Ces informations viennent de la page de mise en service. La clé d’accès et la phrase secrète restent sur ce téléphone ; la phrase n’est jamais envoyée.</p>') +
+    champ('f-owner', 'Compte', c0.owner, 'text', 'Nom du compte qui héberge tes données') +
+    champ('f-repo', 'Espace de données', c0.repo || 'coach-donnees', 'text') +
+    champ('f-id', 'Profil', c0.identifiant, 'text', 'Ton prénom en minuscules, sans accent (ex. maxime)') +
+    (E.cfg && !E.cfg.identifiant && !DEMO ? '<p class="alerte alerte-info">Ce téléphone lit encore l’ancien emplacement des données. Renseigne ton profil puis « Vérifier et enregistrer ».</p>' : '') +
+    champ('f-token', 'Clé d’accès', c0.token, 'password') +
+    champ('f-phrase', 'Phrase secrète', c0.phrase, 'password') +
+    '<button class="btn btn-principal btn-large" type="button" data-act="cfg-test">Vérifier et enregistrer</button>' +
+    '<p class="res" id="cfg-res" role="status"></p></form>';
+  if (!E.cfg) return `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}</div>`;
+  return '<div class="reglages">' +
+    `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
+    sectionRetours() +
+    MAJ.sectionReglages() +
+    '<section class="reglages-bloc"><h2 class="titre-section">Ce téléphone</h2><p class="texte-doux">Efface les réglages et les saisies gardées sur ce téléphone. Tes données déjà envoyées ne bougent pas.</p>' +
+    '<button class="btn btn-danger btn-large" type="button" data-act="effacer">Tout effacer de ce téléphone</button></section></div>';
 }
 
 async function testerEtEnregistrer() {
   const v = id => $(id).value.trim();
   const cfg = { owner: v('f-owner'), repo: v('f-repo') || 'coach-donnees', identifiant: PF.normaliserIdentifiant($('f-id').value), token: v('f-token'), phrase: $('f-phrase').value };
-  const res = $('cfg-res'), dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'ok3' : 'ko'); };
-  if (!cfg.owner || !cfg.token || !cfg.phrase) return dire('Remplir le propriétaire, le jeton et la phrase secrète.');
-  if (!/^[A-Za-z0-9-]+$/.test(cfg.owner) || !/^[A-Za-z0-9._-]+$/.test(cfg.repo)) return dire('Propriétaire ou dépôt invalide.');
-  if (!PF.identifiantValide(cfg.identifiant)) return dire('Identifiant invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
-  dire('Test en cours…', true);
+  const res = $('cfg-res'), bt = $('vue').querySelector('[data-act="cfg-test"]');
+  const dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'res-ok' : 'res-ko'); };
+  if (!cfg.owner || !cfg.token || !cfg.phrase) return dire('Remplis le compte, la clé d’accès et la phrase secrète.');
+  if (!/^[A-Za-z0-9-]+$/.test(cfg.owner) || !/^[A-Za-z0-9._-]+$/.test(cfg.repo)) return dire('Compte ou espace de données invalide : lettres, chiffres et tirets seulement.');
+  if (!PF.identifiantValide(cfg.identifiant)) return dire('Profil invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
+  dire('Vérification en cours, quelques secondes…', true);
+  if (bt) { bt.disabled = true; bt.textContent = 'Vérification…'; }
   const gh = client(cfg);
   let snap = null, etag = null;
   try {
@@ -785,7 +958,8 @@ async function testerEtEnregistrer() {
       if (e.code !== 404) throw e;
     }
   } catch (e) {
-    return dire(e instanceof C.ErreurDechiffrement ? 'Connexion réussie, mais déchiffrement impossible : phrase secrète incorrecte.' : e.message);
+    if (bt) { bt.disabled = false; bt.textContent = 'Vérifier et enregistrer'; }
+    return dire(e instanceof C.ErreurDechiffrement ? 'Connexion réussie, mais la phrase secrète ne correspond pas.' : e.message);
   }
   const change = !E.cfg || E.cfg.phrase !== cfg.phrase || E.cfg.owner !== cfg.owner || E.cfg.repo !== cfg.repo || (E.cfg.identifiant || '') !== cfg.identifiant;
   E.cfg = cfg; E.gh = gh;
@@ -793,21 +967,42 @@ async function testerEtEnregistrer() {
   PF.demanderPersistance();  // saisies en attente gardées même si l'espace manque (pas d'attente)
   if (snap || change) { E.snap = snap; E.etag = etag; await store.ecrire('snap', snap); await store.ecrire('etag', etag); }
   if (E.snap) traiterAcks();
-  E.reglages = false;
-  message(snap ? 'Connexion et déchiffrement réussis' + (PF.prenomDe(snap) ? ' · profil ' + PF.prenomDe(snap) : '') : 'Connexion réussie · aucun instantané publié pour l’instant' + (cfg.identifiant ? ' dans ' + cfg.identifiant + '/' : ''), !snap);
+  E.ecranPlein = null;
+  if (snap) { message(''); bandeau('Connexion réussie', PF.prenomDe(snap) ? 'profil ' + PF.prenomDe(snap) : ''); }
+  else message('Connexion réussie, mais aucune donnée n’est encore publiée pour ce profil.', true);
   modele(); rendre();
 }
 
-let confirmEffacer = false;
-async function effacer(btn) {
-  if (!confirmEffacer) { confirmEffacer = true; btn.textContent = 'Confirmer : tout effacer'; setTimeout(() => { confirmEffacer = false; if (btn.isConnected) btn.textContent = 'Tout effacer de ce téléphone'; }, 5000); return; }
-  confirmEffacer = false;
+function demanderEffacement() {
+  ouvrirFeuille('Tout effacer de ce téléphone ?', `<p>Les réglages et ${E.actions.length || E.mu.brouillons.length ? '<b>les saisies pas encore envoyées</b>' : 'les données gardées'} seront effacés de ce téléphone. Ce qui a déjà été envoyé ne bouge pas.</p>` +
+    '<div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="effacer-ok">Tout effacer</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>');
+}
+async function effacer() {
+  fermerFeuille();
   await store.toutEffacer();
   C.oublierCles();
-  try { localStorage.clear(); } catch (e) { /* rien */ }
-  Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], conflits: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, libre: false, confirmer: false }, reglages: false, msg: 'Tout est effacé de ce téléphone', msgErr: false });
+  try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
+  Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], historique: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null }, ecranPlein: null, msg: '', msgErr: false, derniere: null });
   rendre();
+  bandeau('Tout est effacé de ce téléphone', '');
 }
+
+// ---------- retour arrière : bouton retour Android, « ‹ » de l'en-tête, retour du navigateur ----------
+// Ordre : feuille, fiche, glisser en cours, écran plein (Réglages, Envois), éditeur muscu, onglet → Aujourd'hui.
+// Renvoie false quand il n'y a plus rien à refermer (l'appli Android se ferme alors).
+function retourArriere() {
+  if (feuilleOuverte) { fermerFeuille(); return true; }
+  if (ouverte) { fermer(); return true; }
+  if (drag) { finir(); return true; }
+  if (E.ecranPlein && E.cfg) { fermerEcranPlein(); return true; }
+  if (E.vue === 'muscu' && (brouillon() || E.mu.choix)) { quitterEditeur(); muRendre(true); return true; }
+  if (E.cfg && E.vue !== 'jour') { allerVue('jour'); return true; }
+  return false;
+}
+globalThis.coachRetour = retourArriere;
+$('retour').addEventListener('click', () => retourArriere());
+$('indic').addEventListener('click', () => ouvrirEcranPlein('envois'));
+$('reglages').addEventListener('click', () => ouvrirEcranPlein('reglages'));
 
 // ---------- clics ----------
 let stopClic = false;
@@ -816,6 +1011,7 @@ async function agir(t) {
   if (a.startsWith('mu-')) return agirMuscu(a, t);
   if (a.startsWith('an-')) return agirAnalyse(a, t);
   if (a.startsWith('al-')) return agirAlim(a, t);
+  if (a.startsWith('maj-')) return MAJ.agir(a, t);
   switch (a) {
     case 'prec': return montrer(E.cur - 1);
     case 'suiv': return montrer(E.cur + 1);
@@ -828,16 +1024,16 @@ async function agir(t) {
     case 'int-w': return s && dlgIntervertir(s, +t.dataset.n);
     case 'int-ok': { const b = E.M.S.find(x => x.id === +t.dataset.b), op = s && b && opInterversion(E.M, s, b); return op && deplacerOuApercu(op); }
     case 'res-direct': return montrer(+t.dataset.i, true);
-    case 'leg-sem': { const tt = t.closest('.ptete'); if (tt) tt.classList.toggle('leg'); return; }
+    case 'leg-sem': { const tt = t.closest('.ptete'); if (tt) { tt.classList.toggle('leg'); t.setAttribute('aria-expanded', String(tt.classList.contains('leg'))); } return; }
     case 'ong': E.onglet = t.dataset.o; return montrer(E.cur);
-    case 'valider': { const op = E.pend; E.pend = null; if (!op) return; const id = s ? s.id : null; fermer(); await ajouterAction(op.type, op.payload); if (id != null) { /* la fenêtre est fermée : la vue montre la séance « en attente » */ } return; }
+    case 'valider': { const op = E.pend; E.pend = null; if (!op) return; fermer(); await ajouterAction(op.type, op.payload); return; }
     case 'annuler': E.pend = null; return s ? montrer(E.cur) : fermer();
     case 'res': {
       const r = s ? E.saisie : E.saisieJour; if (!r) return;
       r[t.dataset.f] = String(r[t.dataset.f]) === t.dataset.val ? undefined : t.dataset.val;
       // mise à jour en place (pas de re-rendu, pas de retour en haut) ; la douleur ajoute des champs : re-rendu gardé
       if (t.dataset.f === 'douleur') { if (r.douleur === 'oui' && r.int == null) r.int = '3'; return s ? montrer(E.cur) : dlgJour(true); }
-      t.parentNode.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(r[t.dataset.f]) === b.dataset.val));
+      t.parentNode.querySelectorAll('button').forEach(b => { const on = String(r[t.dataset.f]) === b.dataset.val; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
       const ok = c.querySelector('[data-act="res-ok"]');
       if (ok) ok.disabled = !(r.rpe || r.legs || r.breath || r.douleur === 'oui' || (r.com || '').trim());
       return;
@@ -847,12 +1043,15 @@ async function agir(t) {
     case 'res-edit-jour': { const r = ressentiJour(); E.saisieJour = r ? versSaisie(r) : {}; E.editionJour = true; return dlgJour(true); }
     case 'res-annuler': if (s) { E.saisie = {}; E.edition = false; return montrer(E.cur); } E.saisieJour = null; E.editionJour = false; return dlgJour(true);
     case 'ressenti-jour': E.editionJour = false; return dlgJour();
-    case 'cfl-x': E.conflits = E.conflits.filter(x => x.id !== t.dataset.id); await sauverConflits(); return rendre();
+    case 'sync': return synchroniser(true);
+    case 'env-refaire': return refaireEnvoi(t.dataset.id);
+    case 'env-ignorer': return ignorerEnvoi(t.dataset.id);
+    case 'bandeau-x': return masquerBandeau();
+    case 'feuille-fermer': return fermerFeuille();
     case 'cfg-test': return testerEtEnregistrer();
-    case 'cfg-retour': return basculerReglages(false);
-    case 'effacer': return effacer(t);
-    case 'suppr': E.confirmSuppr = true; return s && montrer(E.cur);
-    case 'suppr-non': E.confirmSuppr = false; return s && montrer(E.cur);
+    case 'effacer': return demanderEffacement();
+    case 'effacer-ok': return effacer();
+    case 'suppr': return s && confirmerSuppression('Supprimer cette séance ?', `${nomSeance(s)} du ${jl(s.d)} sera retirée du plan.`, 'suppr-ok');
     case 'suppr-ok': return s && supprimerSeance(s);
     case 'edit': return s && ouvrirEdition(s);
     case 'edit-ok': return s && validerEdition(s);
@@ -868,24 +1067,18 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-v],[data-i],[data-h]');
   if (!t || t.disabled) return;
   if (t.dataset.act) { e.preventDefault(); agir(t); return; }
-  if (t.dataset.v) { E.vue = t.dataset.v; E.planPlace = false; scrollTo({ top: 0 }); rendre(true); return; }
-  if (t.dataset.i !== undefined) return montrer(+t.dataset.i);
+  if (t.dataset.v) {
+    // onglet : quitter l'éditeur muscu le signale (saisie pas envoyée) ; l'onglet actif retouché remonte en haut
+    if (editeurMuscu()) quitterEditeur();
+    return allerVue(t.dataset.v);
+  }
+  if (t.dataset.i !== undefined) return montrer(+t.dataset.i, !!t.dataset.res);
   if (t.dataset.h !== undefined) { const x = E.M && E.M.H[+t.dataset.h]; if (x) { E.cur = -1; ouvrir(detailHors(E.M, x)); } return; }
 });
 // Courbe de l'analyse : lecture au doigt (glisser) ou à la souris.
 c.addEventListener('pointermove', e => { const sv = e.target.closest && e.target.closest('#an-cv svg'); if (sv) lireCourbe(sv, e.clientX); });
 c.addEventListener('pointerdown', e => { const sv = e.target.closest && e.target.closest('#an-cv svg'); if (sv) lireCourbe(sv, e.clientX); });
-$('sync').addEventListener('click', () => synchroniser(true));
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'f-cfg') testerEtEnregistrer(); });
-// Réglages : au retour, la vue reprend là où on l'avait laissée.
-let defilAvantReglages = 0;
-function basculerReglages(ouvrirR) {
-  if (ouvrirR && !E.reglages) defilAvantReglages = scrollY;
-  E.reglages = ouvrirR || !E.cfg;
-  rendre();
-  scrollTo({ top: E.reglages ? 0 : defilAvantReglages });
-}
-$('reglages').addEventListener('click', () => { fermer(); basculerReglages(!E.reglages); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
 document.addEventListener('change', e => { const t = e.target.closest('[data-al]'); if (t && t.tagName === 'SELECT') saisieAlim(t); });
@@ -898,9 +1091,6 @@ const majRetour = e => {
 document.addEventListener('input', majRetour);
 document.addEventListener('change', majRetour);
 document.addEventListener('change', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, true); });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.target.dataset && e.target.dataset.mu === 'libre') { e.preventDefault(); ajoutExercice(e.target.value.trim()); }
-});
 document.addEventListener('input', e => {
   const t = e.target.closest('[data-in]'); if (!t) return;
   const r = seanceCourante() ? E.saisie : E.saisieJour; if (!r) return;
@@ -911,8 +1101,10 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[role="button"][tabindex]')) { e.preventDefault(); e.target.click(); return; }
+  if (e.key === 'Escape' && feuilleOuverte) { fermerFeuille(); return; }
   if (e.key === 'Escape' && ouverte && !drag) { fermer(); return; }
-  if (ouverte && !/INPUT|TEXTAREA/.test(e.target.tagName)) {
+  if (e.key === 'Escape' && E.ecranPlein && E.cfg && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { fermerEcranPlein(); return; }
+  if (ouverte && !feuilleOuverte && !/INPUT|TEXTAREA/.test(e.target.tagName)) {
     if (e.key === 'ArrowLeft' && E.cur >= 0) montrer(E.cur - 1);
     if (e.key === 'ArrowRight' && E.cur >= 0) montrer(E.cur + 1);
   }
@@ -1001,22 +1193,38 @@ document.addEventListener('keydown', e => { if (drag && drag.on && e.key === 'Es
 document.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
 
 // ---------- démarrage ----------
+// Reprise de l'appli (retour au premier plan, déverrouillage, appli Android rouverte) : ce qui attend part tout de
+// suite, et les données sont relues si elles ont plus d'une minute.
+function reprise() {
+  if (!E.cfg) return;
+  const vieux = !E.derniere || Date.now() - new Date(E.derniere) > 60e3;
+  if (vieux || E.actions.some(a => a.etat === 'a_envoyer')) synchroniser();
+}
 async function demarrer() {
   const vueValide = v => (VUES.some(x => x[0] === v) ? v : ANCIENNES[v] || null);
-  try { E.vue = vueValide(localStorage.getItem('coach-vue')) || E.vue; } catch (e) { /* rien */ }
+  try { E.vue = vueValide(localStorage.getItem('coach-vue')) || E.vue; } catch (e) { /* stockage indisponible : vue par défaut */ }
   if (Q.get('vue')) E.vue = vueValide(Q.get('vue')) || E.vue;
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // échec sans conséquence pour l'usage en ligne ; noté au journal pour le diagnostic du hors ligne
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn('service worker non enregistré', e));
+  }
   if (DEMO) {
     document.title = APERCU ? 'Coach · aperçu local' : 'Coach · démo';
     if (Q.get('reglages') !== '1') await store.ecrire('cfg', { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo' });
   }
   E.cfg = await store.lire('cfg') || null;
   E.actions = await store.lire('actions') || [];
-  E.conflits = await store.lire('conflits') || [];
+  E.historique = await store.lire('historique') || [];
+  // anciens bandeaux de conflit (avant l'écran « Envois ») : repris comme refus dans l'historique
+  const anciens = await store.lire('conflits');
+  if (anciens && anciens.length) {
+    for (const k of anciens) E.historique = ET.ajouterHistorique(E.historique, { id: k.id, type: '', lib: k.lib, payload: null, resultat: 'refuse', message: k.message, at: null });
+    await sauverHistorique(); await store.ecrire('conflits', []);
+  }
   E.debriefs = await store.lire('debriefs') || [];
   E.ressentis = await store.lire('ressentis') || {};
   E.retours = await store.lire('retours') || [];
-  E.partage = await store.lire('partage') || null;
+  E.derniere = await store.lire('derniere') || null;
   const mu = await store.lire('muscu');
   if (mu) { E.mu.brouillons = mu.brouillons || []; E.mu.perso = mu.perso || {}; }
   E.snap = await store.lire('snap') || null;
@@ -1025,21 +1233,33 @@ async function demarrer() {
   if (E.snap) traiterAcks();
   if (E.cfg && !DEMO) PF.demanderPersistance();
   const manque = PF.manques();
-  if (manque.length) { E.msg = 'Navigateur incomplet : ' + manque.join(', '); E.msgErr = true; }
+  if (manque.length) { E.msg = 'Ce navigateur ne permet pas tout : ' + manque.join(', '); E.msgErr = true; }
   modele(); rendre(true);
   if (E.cfg) synchroniser();
   addEventListener('online', () => synchroniser());
   // Saisies gardées hors ligne : nouvel essai toutes les minutes tant que l'appli est affichée (l'événement
   // « online » n'arrive pas toujours dans une PWA installée).
   setInterval(() => {
-    if (document.visibilityState === 'visible' && E.cfg && !E.occupe && E.actions.some(a => a.etat === 'a_envoyer')) synchroniser();
+    if (document.visibilityState === 'visible' && E.cfg && E.actions.some(a => a.etat === 'a_envoyer')) synchroniser();
   }, 60e3);
-  document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState !== 'visible' || !E.cfg) return;
-    const d = await store.lire('derniere');
-    if (!d || Date.now() - new Date(d) > 60e3 || E.actions.some(a => a.etat === 'a_envoyer')) synchroniser();
+  document.addEventListener('visibilitychange', () => {
+    if (!E.cfg) return;
+    // passage en arrière-plan (MOB-05, en partie) : on tente d'envoyer ce qui attend avant que le téléphone se verrouille
+    if (document.visibilityState === 'hidden') { if (E.actions.some(a => a.etat === 'a_envoyer')) synchroniser(); return; }
+    reprise();
+  });
+  addEventListener('pageshow', e => { if (e.persisted) reprise(); });
+  // appli Android : événement « resume » relayé par la couche native (coach-natif.js)
+  addEventListener('coach-reprise', reprise);
+  // mises à jour de l'appli Android (sans effet dans la PWA) : jamais pendant une saisie non envoyée
+  if (!DEMO) MAJ.demarrer({
+    etatSaisie: () => ({ actions: E.actions, brouillons: E.mu.brouillons, formulaire: feuilleOuverte || ouverte || !!E.retourSaisie.text.trim() }),
+    envoyer: () => synchroniser(true),
+    voirEnvois: () => { if (E.ecranPlein !== 'envois') ouvrirEcranPlein('envois'); },
+    feuille: ouvrirFeuille, fermerFeuille,
+    rafraichirReglages: () => { if (E.ecranPlein === 'reglages') rendre(); },
   });
 }
 // Accès de test (démo seulement) : simuler la perte de réseau.
-if (DEMO) globalThis.coachDemo = { horsLigne(v) { E.horsLigneForce = !!v; }, etat: () => E, action: (t, p) => ajouterAction(t, p) };
+if (DEMO) globalThis.coachDemo = { horsLigne(v) { E.horsLigneForce = !!v; entete(); }, etat: () => E, action: (t, p) => ajouterAction(t, p), synchroniser: () => synchroniser(true) };
 demarrer();

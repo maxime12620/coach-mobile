@@ -2,6 +2,7 @@
 // écrans (jour, tendances) et fenêtre de saisie d'un aliment. Logique pure, sans accès au DOM global : testée dans
 // tests/alim.test.mjs. Même règles que le PC (frontend/src/lib/alim.ts) : un jour non saisi est un trou, jamais 0 kcal.
 import { esc, addD, jour } from './plan.js';
+import { rechercher, plier as plierR, champ } from './recherche.js';
 
 export const REPAS = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const REPAS_LIB = { breakfast: 'Petit-déjeuner', lunch: 'Déjeuner', dinner: 'Dîner', snack: 'En-cas' };
@@ -39,13 +40,10 @@ export function quantite(x) {
   return amt;
 }
 
-/** Minuscules sans accents : « pates » trouve « Pâtes ». */
-export const plier = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-export function cherche(foods, q, max = 30) {
-  const mots = plier(q).split(/\s+/).filter(Boolean);
-  const L = (foods || []).filter(f => { const h = plier(`${f.name} ${f.producer || ''}`); return mots.every(m => h.includes(m)); });
-  return L.slice(0, max);
-}
+/** Minuscules sans accents : « pates » trouve « Pâtes » (recherche commune, js/recherche.js). */
+export const plier = plierR;
+/** Aliments correspondant à la requête (nom et marque, tous les mots), classés comme partout. */
+export const cherche = (foods, q, max = 30) => rechercher(foods || [], q, { libelle: f => f.name, texte: f => `${f.name} ${f.producer || ''}`, max }).items;
 
 /** Part d'une jauge, bornée à 100 % ; null sans objectif. */
 export const part = (v, t) => (!t || t <= 0 ? null : Math.max(0, Math.min(1, (v || 0) / t)));
@@ -132,7 +130,7 @@ export function appliquerSaisie(N, type, p, marque) {
     return 'Aliment ajouté';
   }
   const x = trouver(N, p);
-  if (!x) throw new Error('aliment introuvable sur le PC');
+  if (!x) throw new Error('aliment introuvable dans ta liste');
   if (p.op === 'delete') { x.L.splice(x.i, 1); recalculer(x.d); return 'Aliment retiré'; }
   if (p.op !== 'update') throw new Error('opération inconnue');
   const old = x.L[x.i], v = valeurs(N, p, old); if (!v) throw new Error('aliment invalide');
@@ -201,7 +199,7 @@ export function titreJour(date, T) {
   const k = Math.round((d - jour(T)) / 864e5);
   return k === 0 ? `Aujourd’hui, ${base}` : k === -1 ? `Hier, ${base}` : k === 1 ? `Demain, ${base}` : `${JOURS[d.getDay()]} ${base}`;
 }
-const attenteTxt = a => (a === 'a_envoyer' ? 'sur le téléphone' : 'en attente du PC');
+const attenteTxt = a => (a === 'a_envoyer' ? 'pas encore envoyé' : 'envoyé, pas encore pris en compte');
 
 function anneau(d) {
   const R = 62, C = 2 * Math.PI * R, t = restant(d), e = d.eaten ? d.eaten.kcal : null;
@@ -223,10 +221,11 @@ function jauges(d) {
 }
 function eau(d) {
   const ml = d.water_ml || 0, t = d.target ? d.target.water_ml : null;
-  const n = Math.max(8, Math.ceil((t || 2000) / VERRE), Math.ceil(ml / VERRE)), pleins = Math.round(ml / VERRE);
+  const cible = t || 2000, max = Math.max(cible, ml), f = Math.min(1, ml / max);
+  const reperes = Array.from({ length: Math.floor(max / 500) }, (_, i) => (i + 1) * 500).filter(v => v < max);
   return `<div class="al-eau"><div><span class="m">Eau</span><b>${litres(d.water_ml ?? 0)}${t != null ? ` <small>/ ${litres(t)}</small>` : ''}</b>${d.eauAttente ? `<span class="enatt">${attenteTxt(d.eauAttente)}</span>` : ''}</div>` +
-    `<div class="al-verres" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i${i < pleins ? ' class="f"' : ''}></i>`).join('')}</div>` +
-    `<div class="al-pm"><button type="button" class="bt2" data-act="al-eau" data-d="-1" aria-label="Retirer un verre de 250 ml"${ml <= 0 ? ' disabled' : ''}>−</button><button type="button" class="bt2" data-act="al-eau" data-d="1" aria-label="Ajouter un verre de 250 ml">+</button></div></div>`;
+    `<div class="al-verres" aria-hidden="true"><i style="width:${(f * 100).toFixed(1)}%"></i>${reperes.map(v => `<u style="left:${(v / max * 100).toFixed(1)}%"></u>`).join('')}</div>` +
+    `<div class="al-pm"><button type="button" class="btn btn-secondaire" data-act="al-eau" data-d="-1" aria-label="Retirer un verre de 250 ml"${ml <= 0 ? ' disabled' : ''}>−</button><button type="button" class="btn btn-secondaire" data-act="al-eau" data-d="1" aria-label="Ajouter un verre de 250 ml">+</button></div></div>`;
 }
 function valeurTerme(x) {
   const v = x.value;
@@ -244,7 +243,7 @@ function valeurTerme(x) {
 export function pourquoi(d) {
   const t = d.target;
   if (!t) return '';
-  if (!d.why || !(d.why.terms || []).length) return '<p class="m al-why">Le détail du calcul de ce jour n’est pas dans les données du téléphone : il est sur le PC.</p>';
+  if (!d.why || !(d.why.terms || []).length) return '<p class="m al-why">Le détail du calcul de ce jour n’est pas encore arrivé sur le téléphone.</p>';
   const T = d.why.terms, en = T.find(x => x.key === 'energy'), rep = new Set(['g', 'ml']);
   const ligne = (x, src) => `<tr><td>${esc(x.label)}<small>${esc(src)}</small></td><td>${valeurTerme(x)}</td></tr>`;
   const energie = T.filter(x => x !== en && !rep.has(x.unit || '')), macros = T.filter(x => rep.has(x.unit || ''));
@@ -258,7 +257,7 @@ function bandeauJour(d, st) {
   const t = d.target;
   const ss = (d.sessions || []).map(s => `<span><b>${esc(s.title)}</b><small>${s.duration_s ? ` · ${Math.round(s.duration_s / 60)} min` : ''}${s.kcal ? ` · ${kc(s.kcal)} kcal` : ''}</small> ${s.status === 'done' ? '<i class="okc" aria-label="faite">✓</i>' : '<small>prévue</small>'}</span>`).join('');
   return `<div class="al-band"><span class="al-chip ${t ? t.day_type : 'rest'}">${t ? TYPE_JOUR[t.day_type] || t.day_type : 'Jour'}</span><div class="al-sess">${ss || '<span class="m">Aucune séance</span>'}</div></div>` +
-    (t ? `<button type="button" class="bt2 al-whyb" data-act="al-why" aria-expanded="${st.pourquoi ? 'true' : 'false'}">${st.pourquoi ? '▾' : '▸'} Pourquoi ${kc(t.kcal)} kcal ?</button>` + (st.pourquoi ? pourquoi(d) : '') : '');
+    (t ? `<button type="button" class="btn btn-discret al-whyb" data-act="al-why" aria-expanded="${st.pourquoi ? 'true' : 'false'}">${st.pourquoi ? '▾' : '▸'} Pourquoi ${kc(t.kcal)} kcal ?</button>` + (st.pourquoi ? pourquoi(d) : '') : '');
 }
 function ligneItem(it, m) {
   const cle = it.id != null ? `data-id="${it.id}"` : `data-uid="${esc(it.uid)}"`;
@@ -268,23 +267,24 @@ function repas(d) {
   return REPAS.map(m => {
     const L = d.meals[m] || [], k = L.reduce((a, x) => a + (x.kcal || 0), 0);
     const pgl = c => g0(L.reduce((a, x) => a + (x[c] || 0), 0));
-    return `<section class="al-repas" aria-label="${REPAS_LIB[m]}"><div class="al-rh"><h3>${REPAS_LIB[m]}</h3><b>${L.length ? kc(k) : '—'}<small> kcal</small></b></div>` +
+    return `<section class="al-repas" aria-label="${REPAS_LIB[m]}"><div class="al-rh"><h3>${REPAS_LIB[m]}</h3>${L.length ? `<b>${kc(k)}<small> kcal</small></b>` : '<small class="m">rien pour l’instant</small>'}</div>` +
       (L.length ? `<ul class="al-items">${L.map(x => ligneItem(x, m)).join('')}</ul><div class="m al-pgl">P ${pgl('protein_g')} g · G ${pgl('carb_g')} g · L ${pgl('fat_g')} g</div>` : '<p class="m al-vide">Rien de saisi.</p>') +
-      `<button type="button" class="bt2 al-aj" data-act="al-ajout" data-m="${m}" aria-haspopup="dialog">+ Ajouter</button></section>`;
+      `<button type="button" class="btn btn-secondaire al-aj" data-act="al-ajout" data-m="${m}" aria-haspopup="dialog">+ Ajouter</button></section>`;
   }).join('');
 }
 
 export function vueJour(N, st, T) {
   const D = N.days, i = Math.max(0, D.findIndex(x => x.date === st.date)), d = D[i];
-  if (!d) return '<p class="m">Aucun jour dans l’instantané.</p>';
+  if (!d) return '<p class="m">Aucun jour disponible pour l’instant.</p>';
   let h = `<div class="al-nav"><button type="button" class="al-fl" data-act="al-j" data-d="${i > 0 ? D[i - 1].date : ''}" aria-label="Jour précédent"${i > 0 ? '' : ' disabled'}>‹</button>` +
-    `<div class="al-t"><b>${titreJour(d.date, T)}</b>${d.date !== T && D.some(x => x.date === T) ? `<button type="button" class="bt2 petit" data-act="al-j" data-d="${T}">Aujourd’hui</button>` : ''}</div>` +
+    `<div class="al-t"><b>${titreJour(d.date, T)}</b>${d.date !== T && D.some(x => x.date === T) ? `<button type="button" class="btn btn-discret btn-petit" data-act="al-j" data-d="${T}">Aujourd’hui</button>` : ''}</div>` +
     `<button type="button" class="al-fl" data-act="al-j" data-d="${i < D.length - 1 ? D[i + 1].date : ''}" aria-label="Jour suivant"${i < D.length - 1 ? '' : ' disabled'}>›</button></div>`;
-  if (d.absent) h += '<p class="m al-note" role="note">Pas encore de données du PC pour ce jour : l’objectif arrivera avec le prochain instantané. Les aliments ajoutés ici sont gardés.</p>';
+  if (d.absent) h += '<p class="m al-note" role="note">Objectif pas encore calculé pour ce jour : il arrivera à la prochaine mise à jour. Les aliments ajoutés ici sont gardés.</p>';
   h += `<section class="al-resume" aria-label="Résumé du jour">${anneau(d)}${jauges(d)}${eau(d)}${bandeauJour(d, st)}`;
   if (!d.logged) h += '<p class="m al-note" role="note">Journée non saisie : elle est exclue des moyennes et des tendances (jamais comptée à 0).</p>';
-  const ph = (d.analysis || []).filter(a => a !== 'Jour non saisi.');
-  if ((d.warnings || []).length) h += `<ul class="al-ana warn">${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`;
+  const passe = !T || d.date < T;  // journée en cours ou à venir : pas d'écart à l'objectif, elle n'est pas finie
+  const ph = passe ? (d.analysis || []).filter(a => a !== 'Jour non saisi.') : [];
+  if (passe && (d.warnings || []).length) h += `<ul class="al-ana warn">${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`;
   if (ph.length) h += `<ul class="al-ana">${ph.map(a => `<li>${esc(a)}</li>`).join('')}</ul>`;
   return h + `</section>${repas(d)}`;
 }
@@ -305,7 +305,7 @@ function graphe(days) {
 }
 export function vueTendances(N, st) {
   const T = N.trends;
-  if (!T) return '<p class="m">Tendances absentes de l’instantané.</p>';
+  if (!T) return '<p class="m">Tendances pas encore disponibles.</p>';
   const w = st.fen === '28' ? '28' : '7', s = T[`summary_${w}`], days = T.days.slice(-(+w));
   const off = s.days - s.days_logged;
   const tu = (n, v, sous) => `<div class="tu"><div class="n">${n}</div><b>${v}</b><div class="s">${sous}</div></div>`;
@@ -325,12 +325,12 @@ export function vueTendances(N, st) {
 }
 
 export function vueAlim(N, st, T) {
-  if (!N) return '<p class="m">L’alimentation n’est pas encore dans les données du PC. Elle arrivera avec le prochain instantané, une fois l’appli du PC mise à jour.</p>';
-  if (N.erreur) return `<div class="cfl" role="alert"><span>⚠ <b>${esc(N.erreur)}</b></span></div>`;
+  if (!N) return '<p class="m">L’alimentation n’est pas encore disponible. Elle apparaîtra à une prochaine mise à jour.</p>';
+  if (N.erreur) return `<div class="alerte" role="alert"><b>${esc(N.erreur)}</b></div>`;
   const ph = N.phase || {};
   let h = `<h2>Alimentation<small>${esc(PHASE_LIB[ph.kind] || ph.kind || '')}${ph.assumed ? ' (par défaut)' : ''}</small></h2>`;
   h += `<div class="ong" role="tablist" aria-label="Alimentation">${[['jour', 'Jour'], ['tend', 'Tendances']].map(([k, l]) => `<button type="button" role="tab" data-act="al-ong" data-o="${k}" aria-selected="${st.onglet === k}" tabindex="${st.onglet === k ? 0 : -1}" class="${st.onglet === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-  if (N.attente) h += `<p class="m al-att" role="status">${N.attente} saisie${N.attente > 1 ? 's' : ''} d’alimentation en attente du PC (affichée${N.attente > 1 ? 's' : ''} ici en attendant).</p>`;
+  if (N.attente) h += `<p class="m al-att" role="status">${N.attente} saisie${N.attente > 1 ? 's' : ''} d’alimentation pas encore prise${N.attente > 1 ? 's' : ''} en compte (affichée${N.attente > 1 ? 's' : ''} ici en attendant).</p>`;
   return h + `<div class="al">${st.onglet === 'tend' ? vueTendances(N, st) : vueJour(N, st, T)}</div>`;
 }
 
@@ -340,12 +340,18 @@ export function vueAlim(N, st, T) {
 export const lireNombre = v => { const n = parseFloat(String(v ?? '').replace(',', '.').replace(/\s/g, '')); return Number.isFinite(n) ? n : null; };
 const foodDe = (N, id) => (N.foods || []).find(f => f.id === id) || null;
 
-export function listeAliments(N, q) {
-  const F = N.foods || [];
-  const L = q && q.trim() ? cherche(F, q) : F.slice(0, 25);
-  if (!F.length) return '<p class="m">Aucun aliment connu sur le PC pour l’instant : utiliser la saisie rapide.</p>';
-  if (!L.length) return `<p class="m">Aucun aliment connu ne correspond à « ${esc(q)} ». La liste contient les ${F.length} aliments les plus utilisés ces 4 derniers mois ; sinon, saisie rapide ci-dessous.</p>`;
-  return (q && q.trim() ? '' : '<div class="m">Habituels</div>') + '<div class="lst al-lst">' + L.map(f => `<button type="button" class="bt2" data-act="al-choix" data-f="${f.id}"><b>${esc(f.name)}</b><small>${f.producer ? esc(f.producer) + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${f.unit === 'ml' ? 'ml' : 'g'}</small></button>`).join('') + '</div>';
+/** Source du champ « Rechercher un aliment » (composant commun) : les aliments les plus utilisés quand le champ est
+ * vide, sinon la recherche ; « Saisie rapide « … » » quand aucun nom ne correspond exactement. */
+export function sourceAliments(N, q) {
+  const F = N.foods || [], t = String(q || '').trim();
+  const r = rechercher(F, t, { libelle: f => f.name, texte: f => `${f.name} ${f.producer || ''}`, vide: 25, max: 30 });
+  return {
+    ...r, titre: 'Habituels',
+    items: r.items.map(f => ({ id: f.id, lib: f.name, sous: `${f.producer ? f.producer + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${f.unit === 'ml' ? 'ml' : 'g'}` })),
+    vide: !F.length ? 'Aucun aliment enregistré pour l’instant : tape son nom pour une saisie rapide.'
+      : `Aucun aliment connu ne correspond à « ${t} ». La liste contient les ${F.length} aliments les plus utilisés ces 4 derniers mois : « Saisie rapide » l’ajoute avec ses kcal.`,
+    creer: n => `Saisie rapide « ${n} »`,
+  };
 }
 /** Quantité saisie → grammes et valeurs ; null si la quantité est invalide. */
 export function apercuSaisie(N, st) {
@@ -370,26 +376,26 @@ const selRepas = st => `<label for="al-meal">Repas</label><select id="al-meal" d
 export function fenSaisie(N, st, T) {
   const quand = titreJour(st.date, T);
   const edit = !!st.cible;
-  const pied = '<div class="act col">' + (edit ? '<button type="button" class="bt2 rouge large" data-act="al-suppr">Retirer du repas</button>' : '') + '</div>';
+  const pied = '<div class="act col">' + (edit ? '<button type="button" class="btn btn-danger btn-large" data-act="al-suppr">Retirer du repas</button>' : '') + '</div>';
   if (st.rapide) {
     const champ = (k, lib, mode) => `<div><label for="al-${k}">${lib}</label><input type="text" id="al-${k}" data-al="${k}" inputmode="${mode}" value="${esc(st[k] ?? '')}" autocomplete="off"></div>`;
     return `<h3 id="fen-titre">${edit ? 'Modifier' : 'Saisie rapide'} · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}${edit ? '' : ' · aliment absent de la liste'}</div><div class="fm">` +
       `${champ('nom', 'Nom', 'text')}${champ('kcal', 'Énergie (kcal)', 'decimal')}<div class="ln">${champ('p', 'Protéines (g)', 'decimal')}${champ('g', 'Glucides (g)', 'decimal')}${champ('l', 'Lipides (g)', 'decimal')}</div>${selRepas(st)}` +
-      `<div class="act col"><button type="button" class="bt2 pri large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="bt2" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
+      `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
   }
   const f = foodDe(N, st.food);
   if (!f) {
     return `<h3 id="fen-titre">Ajouter · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}</div>` +
-      `<div class="fm"><label for="al-q">Rechercher un aliment</label><input type="search" id="al-q" data-al="q" value="${esc(st.q || '')}" autocomplete="off" enterkeyhint="search" placeholder="riz, skyr, banane…"></div>` +
-      `<div id="al-res">${listeAliments(N, st.q)}</div><div class="act col"><button type="button" class="bt2 large" data-act="al-rapide">Saisie rapide (nom et kcal)</button></div>`;
+      `<div class="fm">${champ('al-q', { etiquette: 'Rechercher un aliment', placeholder: 'riz, skyr, banane…', valeur: st.q || '', ouvert: true })}</div>` +
+      `<div class="act col"><button type="button" class="btn btn-secondaire btn-large" data-act="al-rapide">Saisie rapide (nom et kcal)</button></div>`;
   }
   const u = f.unit === 'ml' ? 'ml' : 'g';
   const unites = [['', u], ...(f.servings || []).map(s => [s.name, `${portionLib(s.name)} · ${nombre(s.amount)} ${u}`])];
   return `<h3 id="fen-titre">${esc(f.name)}</h3><div class="m">${quand} · ${f.producer ? esc(f.producer) + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${u}</div><div class="fm">` +
     (unites.length > 1 ? `<label>Unité</label><div class="seg al-un" role="group" aria-label="Unité">${unites.map(([k, l]) => `<button type="button" data-act="al-unite" data-u="${esc(k)}" class="${k === (st.unite || '') ? 'on' : ''}" aria-pressed="${k === (st.unite || '')}">${esc(l)}</button>`).join('')}</div>` : '') +
-    `<label for="al-qte">Quantité${st.unite ? '' : ` (${u})`}</label><div class="al-qte"><button type="button" class="mu-pm mo" data-act="al-pm" data-d="-1" aria-label="Moins">−</button><input type="text" id="al-qte" data-al="qte" inputmode="decimal" value="${esc(st.qte ?? '')}" autocomplete="off"><button type="button" class="mu-pm pl" data-act="al-pm" data-d="1" aria-label="Plus">+</button></div>` +
+    `<label for="al-qte">Quantité${st.unite ? '' : ` (${u})`}</label><div class="al-qte"><button type="button" class="btn btn-secondaire" data-act="al-pm" data-d="-1" aria-label="Moins">−</button><input type="text" id="al-qte" data-al="qte" inputmode="decimal" value="${esc(st.qte ?? '')}" autocomplete="off"><button type="button" class="mu-pm pl" data-act="al-pm" data-d="1" aria-label="Plus">+</button></div>` +
     `<div class="al-ap" id="al-ap" role="status">${texteApercu(N, st)}</div>${selRepas(st)}` +
-    `<div class="act col"><button type="button" class="bt2 pri large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="bt2" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
+    `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
 }
 
 /** Pas du « − / + » : 10 g ou 10 ml, une demi-portion. */

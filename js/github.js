@@ -29,7 +29,7 @@ async function erreur(r, quoi) {
     const h = q.reprise ? q.reprise.toTimeString().slice(0, 5) : '';
     return new ErreurGitHub('Quota GitHub atteint' + (h ? ', reprise à ' + h : ''), 429);
   }
-  if (r.status === 403) return new ErreurGitHub('Accès refusé : vérifier les droits du jeton (Contents : lecture et écriture)', 403);
+  if (r.status === 403) return new ErreurGitHub('Accès refusé : la clé d’accès n’a pas les droits de lecture et d’écriture', 403);
   if (r.status === 404) return new ErreurGitHub(quoi + ' introuvable', 404);
   return new ErreurGitHub(`GitHub a répondu ${r.status} (${quoi})`, r.status);
 }
@@ -57,7 +57,7 @@ export function reel({ owner, repo, token, identifiant }) {
       if (!r.ok) throw await erreur(r, 'Dépôt ' + owner + '/' + repo);
       const d = await r.json();
       if (!d.private) throw new ErreurGitHub('Le dépôt est public : refusé, il doit être privé', 'public');
-      if (d.permissions && d.permissions.push === false) throw new ErreurGitHub('Le jeton ne permet pas d’écrire dans le dépôt', 'lecture');
+      if (d.permissions && d.permissions.push === false) throw new ErreurGitHub('La clé d’accès ne permet pas d’écrire dans l’espace de données', 'lecture');
       return { prive: true };
     },
     // Instantané brut (texte JSON de l'enveloppe). etag : requête conditionnelle, une réponse 304 ne consomme pas de quota.
@@ -168,7 +168,7 @@ function appliquerDemo(snap, a, at) {
     if (!p.exercises || !p.exercises.length) return ack('conflict', 'aucun exercice');
     const L = B.sessions;
     let s = p.session_id != null ? L.find(x => x.id === p.session_id) : L.find(x => x.uid === p.uid);
-    if (p.session_id != null && !s) return ack('conflict', 'séance de muscu introuvable sur le PC (supprimée ?)');
+    if (p.session_id != null && !s) return ack('conflict', 'séance de muscu introuvable (supprimée ?)');
     const neuf = !s;
     if (neuf) { s = { id: 900 + L.length, uid: p.uid, activity_id: null }; L.push(s); }
     Object.assign(s, { date: p.date, title: p.title, note: p.note, exercises: p.exercises.map(e => ({ exercise: e.exercise, note: e.note, sets: e.sets })) });
@@ -220,7 +220,7 @@ function appliquerDemo(snap, a, at) {
   }
   if (a.type === 'meal_item' || a.type === 'water') {
     const N = snap.nutrition;
-    if (!N || N.error) return ack('conflict', 'alimentation absente de l’instantané');
+    if (!N || N.error) return ack('conflict', 'alimentation pas encore disponible');
     try {
       const m = appliquerSaisie(N, a.type, p);
       for (const d of N.days) for (const L of Object.values(d.meals)) for (const x of L) if (x.id == null) x.id = ++idDemo;
@@ -232,7 +232,7 @@ function appliquerDemo(snap, a, at) {
     const s = parId(p.session_id);
     if (!s) return ack('conflict', 'Séance inexistante');
     s.debrief_todo = true;
-    return ack('applied', 'Débrief noté pour le PC');
+    return ack('applied', 'Débrief noté');
   }
   return ack('conflict', 'Action invalide');
 }

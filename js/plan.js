@@ -1,3 +1,4 @@
+import { etatAction, LIB as LIB_ETAT } from './etat.js';
 // Passage de l'instantané (contrat docs/mobile.md) au modèle d'affichage, et calculs repris de la maquette validée
 // (profils, zones, étapes sur 3 colonnes, prévu vs réalisé).
 
@@ -225,7 +226,7 @@ export function construire(snap, pend = [], opts = {}) {
     const cand = S.filter(s => s.d === p.date && s.sp === 'm' && !s.done && !s.saisie);
     const s = cand.find(x => muKind(x.t, x.ty)[0] === muKind(p.title, '')[0]) || cand[0];
     if (s) { s.saisie = a.id; s.attente = s.attente || a.id; continue; }
-    H.push({ id: 'loc-' + a.id, d: p.date, start: '', sp: 'm', type: 'strength', t: lab, km: 0, mn: 0, local: true, attente: a.id, nex: (p.exercises || []).length, raw: {} });
+    H.push({ id: 'loc-' + a.id, d: p.date, start: '', sp: 'm', type: 'strength', t: lab, km: 0, mn: 0, local: true, attente: a.id, uid: p.uid, nex: (p.exercises || []).length, raw: {} });
   }
   H.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : (a.start || '') < (b.start || '') ? -1 : 1));
   // muscu placée avant la course du même jour
@@ -419,8 +420,8 @@ export const profilUtile = s => new Set((s.p || []).map(x => x[1])).size > 1;
 // Même typologie de muscu : même intitulé, sinon même partie du corps (« Muscu leg » ↔ « Muscu jambes »).
 export const memeTypologie = (titre, s) => titre === s.t || (!!muKind(titre, '')[0] && muKind(titre, '')[0] === muKind(s.t, s.ty)[0]);
 
-// Statut d'une action locale : pas encore partie (hors ligne) ou partie, en attente de l'accusé du PC.
-export const statutEnvoi = (a, fem) => (a && a.etat === 'a_envoyer' ? `gardé${fem ? 'e' : ''} sur le téléphone, envoi au retour du réseau` : `envoyé${fem ? 'e' : ''}, en attente du PC`);
+// Statut d'une action locale en clair (états d'envoi de la charte : « Pas encore envoyé », « Envoyé »…).
+export const statutEnvoi = a => LIB_ETAT[etatAction(a || { etat: 'envoyee' })];
 // Correction d'une saisie encore en file (pas partie) : elle remplace l'action de la même séance au lieu de s'ajouter.
 // Ressenti et douleur : même séance (ou même jour pour le ressenti du jour) ; muscu : même brouillon (uid).
 const cleAction = a => {

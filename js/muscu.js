@@ -1,6 +1,9 @@
 // Saisie muscu (D68) : brouillons gardés sur le téléphone, envoyés au PC par l'action `strength_session`.
 // Fonctions pures (testées par tests/muscu.test.mjs) puis rendu HTML ; les clics sont gérés par app.js.
-import { esc, jl, statutEnvoi } from './plan.js';
+import { esc, jl } from './plan.js';
+import { etatBrouillon, LIB } from './etat.js';
+import { pastille } from './ui.js';
+import { rechercher, sansDoublon, plier, champ } from './recherche.js';
 
 const nb = v => (v == null || v === '' ? null : +v);
 const kg = v => String(Math.round(v * 100) / 100).replace('.', ',');
@@ -12,11 +15,11 @@ export function lireNombre(v) {
 }
 /** Charge affichée dans le champ : « 102,5 » ; vide pour le poids du corps (0) ou une case vide. */
 export const champKg = v => (v ? kg(v) : '');
-/** Statut d'un brouillon envoyé : action encore sur le téléphone (hors ligne) ou partie, en attente du PC. */
-export function statutBrouillon(b, actions) {
-  if (b.erreur) return 'refusée par le PC : ' + b.erreur;
-  if (b.etat !== 'envoye') return 'gardée sur ce téléphone · pas encore envoyée';
-  return statutEnvoi((actions || []).find(a => a.id === b.action_id) || { etat: 'envoyee' }, true);
+/** Statut d'un brouillon en clair (états d'envoi de la charte) : jamais « enregistrée » tant que rien n'est parti. */
+export function statutBrouillon(b, actions, opts) {
+  const e = etatBrouillon(b, actions, opts);
+  if (e === 'refuse') return 'Refusée : ' + b.erreur;
+  return e ? LIB[e] : '';
 }
 
 /** Charge avant répétitions (D75) : « 60 kg × 10 · 4 séries », « 60 kg × 10, 8, 8 », « 60 kg × 10, 62,5 kg × 8 » ;
@@ -88,7 +91,6 @@ export function habituels(snap, typ, perso) {
   return [...base, ...ajout];
 }
 
-const sansAccent = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 /** Liste complète pour une typologie, connue ou non : les habituels d'abord, puis tous les autres exercices du
  * catalogue (ordre alphabétique des libellés). Aucun exercice connu n'est inaccessible. */
 export function liste(snap, typ, perso) {
@@ -98,18 +100,36 @@ export function liste(snap, typ, perso) {
   return [...hab, ...reste];
 }
 
-/** Exercices à proposer dans la liste d'ajout : liste complète moins ceux déjà dans la séance, filtrée par la recherche
- * (libellé ou clé, sans accent ni casse). */
-export function proposer(snap, typ, perso, deja, q) {
-  const f = sansAccent(q).trim();
-  return liste(snap, typ, perso).filter(k => !deja.has(k) && (!f || sansAccent(libelle(snap, k)).includes(f) || sansAccent(k).includes(f)));
+/** Exercices des séances saisies, de la plus récente à la plus ancienne (toutes typologies). */
+export function recents(snap) {
+  const S = ((bloc(snap) || {}).sessions || []).slice().sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.id || 0) - (a.id || 0)));
+  return sansDoublon(S.flatMap(s => (s.exercises || []).map(e => e.exercise)), k => k);
 }
 
-/** Options HTML de la liste d'ajout (reconstruites sans re-rendu quand la recherche change). */
-export function optionsAjout(snap, b, perso, q) {
-  const props = proposer(snap, b.typ, perso, new Set(b.ex.map(e => e.k)), q);
-  return `<option value="">${q && q.trim() ? `${props.length} résultat${props.length > 1 ? 's' : ''}` : '+ Ajouter un exercice'}</option>` +
-    props.map(k => `<option value="${esc(k)}">${esc(libelle(snap, k))}</option>`).join('') + '<option value="__libre">Autre exercice…</option>';
+/** Recherche d'ajout : habituels du type, puis récents, puis le reste du catalogue, moins les exercices déjà dans la
+ * séance ; sur le libellé et la clé, sans accent ni casse, tous les mots. */
+export function chercherAjout(snap, typ, perso, deja, q) {
+  const tous = sansDoublon([...habituels(snap, typ, perso), ...recents(snap), ...liste(snap, typ, perso)], k => k).filter(k => !deja.has(k));
+  return rechercher(tous, q, { libelle: k => libelle(snap, k), texte: k => libelle(snap, k) + ' ' + k, vide: 8, max: 30 });
+}
+
+/** Exercices proposés pour une requête (clés), dans l'ordre affiché. */
+export const proposer = (snap, typ, perso, deja, q) => chercherAjout(snap, typ, perso, deja, q).items;
+
+/** Source du champ « Ajouter un exercice » (composant de recherche commun). Pas de « Créer » quand le nom tapé est
+ * celui d'un exercice connu ou déjà dans la séance. */
+export function sourceAjout(snap, b, perso, q) {
+  const deja = new Set(b.ex.map(e => e.k)), t = String(q || '').trim();
+  const r = chercherAjout(snap, b.typ, perso, deja, t);
+  const exact = r.exact || [...deja, ...liste(snap, b.typ, perso)].some(k => plier(libelle(snap, k)) === plier(t) || cle(k) === cle(t));
+  return {
+    ...r, exact,
+    titre: 'Habituels et récents',
+    items: r.items.map(k => { const d = derniere(snap, k, b.date); return { id: k, lib: libelle(snap, k), sous: d ? `Dernière fois : ${resume(d.sets)}` : '' }; }),
+    note: t ? '' : `Tape pour chercher parmi ${r.total} exercices, ou un nom nouveau pour le créer.`,
+    vide: t ? `Aucun exercice connu ne correspond à « ${t} ».` : 'Aucun exercice connu : tape le nom de l’exercice pour le créer.',
+    creer: n => `Créer « ${n} »`,
+  };
 }
 
 /** Libellé affiché d'une typologie (« Jambes ») ; la donnée stockée reste son titre (« Muscu leg »). */
@@ -236,83 +256,114 @@ export function payload(b) {
 }
 
 export const vide = b => !payload(b).exercises.some(e => e.sets.length);
+/** Aucune série remplie, cochée ou non : rien à envoyer (« Envoyer » reste grisé, avec la raison). */
+export const sansSaisie = b => !b.ex.some(e => e.sets.some(remplie));
+/** Coche toutes les séries remplies (« Les compter comme faites » avant l'envoi). */
+export function cocherTout(b) { b.ex.forEach(e => e.sets.forEach(x => { if (remplie(x)) x.ok = true; })); }
 
 // ---------- rendu ----------
-const TYPE = { warmup: 'échauff.', rest_pause: 'rest-pause', dropset: 'dégressive', stretch: 'étirement', cardio: 'cardio' };
+const TYPE = { warmup: 'échauffement', rest_pause: 'rest-pause', dropset: 'dégressive', stretch: 'étirement', cardio: 'cardio' };
+const COCHE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
-function serie(x, i, j, snap, k, chrono) {
-  const pm = (f, d, lib) => `<button type="button" class="mu-pm ${d > 0 ? 'pl' : 'mo'}" data-act="mu-pm" data-e="${i}" data-s="${j}" data-f="${f}" data-d="${d}" aria-label="${lib}">${d > 0 ? '+' : '−'}</button>`;
+// Une série = une rangée : coche, charge (− valeur +), répétitions ou durée (− valeur +). La réserve (RIR) et le
+// retrait de la série sont sur une seconde rangée, seulement quand « Détails des séries » est ouvert.
+function serie(x, i, j, snap, k, chrono, det) {
+  const pm = (f, d, lib) => `<button type="button" class="pas-b" data-act="mu-pm" data-e="${i}" data-s="${j}" data-f="${f}" data-d="${d}" aria-label="${lib}">${d > 0 ? '+' : '−'}</button>`;
   // charge : champ texte au clavier décimal (virgule ou point acceptés, « 102,5 » affiché ; vide au poids du corps)
-  const champ = (f, v, mode, lib) => (f === 'load_kg'
-    ? `<input type="text" inputmode="decimal" autocomplete="off" data-mu="${f}" data-e="${i}" data-s="${j}" value="${esc(champKg(v))}" aria-label="${lib} série ${j + 1}">`
-    : `<input type="number" inputmode="${mode}" step="1" min="0" data-mu="${f}" data-e="${i}" data-s="${j}" value="${v == null ? '' : esc(String(v))}" aria-label="${lib} série ${j + 1}">`);
+  const champ = (f, v, lib) => (f === 'load_kg'
+    ? `<input type="text" inputmode="decimal" autocomplete="off" data-mu="${f}" data-e="${i}" data-s="${j}" value="${esc(champKg(v))}" placeholder="0" aria-label="${lib} série ${j + 1}">`
+    : `<input type="text" inputmode="numeric" autocomplete="off" data-mu="${f}" data-e="${i}" data-s="${j}" value="${v == null ? '' : esc(String(v))}" placeholder="–" aria-label="${lib} série ${j + 1}">`);
   const extra = [x.set_type && TYPE[x.set_type], x.distance_m ? Math.round(x.distance_m) + ' m' : ''].filter(Boolean).join(' · ');
   const cur = nb(x.load_kg), moins = chargeSuivante(snap, k, cur, -1), plus = chargeSuivante(snap, k, cur, 1);
   const ok = cochee(x);
-  return `<div class="mu-s${ok ? ' fait' : ''}"><button type="button" class="mu-ok${ok ? ' on' : ''}" data-act="mu-ok" data-e="${i}" data-s="${j}" aria-pressed="${ok}" aria-label="Série ${j + 1} ${ok ? 'faite' : 'à valider'}">${ok ? '✓' : j + 1}</button>` +
-    `<div class="mu-st">${pm('load_kg', -1, cur != null ? `Charge précédente : ${kg(moins)} kg` : 'Charge de moins')}${champ('load_kg', x.load_kg, 'decimal', 'Charge')}${pm('load_kg', 1, cur != null ? `Charge suivante : ${kg(plus)} kg` : 'Charge de plus')}</div>` +
+  let h = `<div class="serie${ok ? ' fait' : ''}">` +
+    `<button type="button" class="serie-ok" role="checkbox" aria-checked="${ok}" data-act="mu-ok" data-e="${i}" data-s="${j}" aria-label="Série ${j + 1} faite">${COCHE}</button>` +
+    `<div class="pas">${pm('load_kg', -1, cur != null ? `Charge précédente : ${kg(moins)} kg` : 'Moins de charge')}${champ('load_kg', x.load_kg, 'Charge en kg')}${pm('load_kg', 1, cur != null ? `Charge suivante : ${kg(plus)} kg` : 'Plus de charge')}</div>` +
     (chrono
-      ? `<div class="mu-st">${pm('duration_s', -1, 'Cinq secondes de moins')}${champ('duration_s', x.duration_s, 'numeric', 'Durée en secondes')}${pm('duration_s', 1, 'Cinq secondes de plus')}<small>s</small></div>`
-      : `<div class="mu-st">${pm('reps', -1, 'Une répétition de moins')}${champ('reps', x.reps, 'numeric', 'Répétitions')}${pm('reps', 1, 'Une répétition de plus')}</div>`) +
-    `<select class="mu-rir" data-mu="rir" data-e="${i}" data-s="${j}" aria-label="Répétitions en réserve, série ${j + 1}"><option value=""${x.rir == null ? ' selected' : ''}>RIR</option>${[0, 1, 2, 3, 4, 5].map(n => `<option value="${n}"${x.rir === n ? ' selected' : ''}>${n}</option>`).join('')}</select>` +
-    `<button type="button" class="mu-x" data-act="mu-s-x" data-e="${i}" data-s="${j}" aria-label="Retirer la série ${j + 1}">×</button>` +
-    (extra ? `<small class="mu-t">${esc(extra)}</small>` : '') + '</div>';
+      ? `<div class="pas">${pm('duration_s', -1, 'Cinq secondes de moins')}${champ('duration_s', x.duration_s, 'Durée en secondes')}${pm('duration_s', 1, 'Cinq secondes de plus')}</div>`
+      : `<div class="pas">${pm('reps', -1, 'Une répétition de moins')}${champ('reps', x.reps, 'Répétitions')}${pm('reps', 1, 'Une répétition de plus')}</div>`) +
+    '</div>';
+  if (extra) h += `<div class="serie-extra">${esc(extra)}</div>`;
+  if (det) {
+    h += `<div class="serie-det"><label>Série ${j + 1} · réserve (RIR)<select data-mu="rir" data-e="${i}" data-s="${j}"><option value=""${x.rir == null ? ' selected' : ''}>non notée</option>${[0, 1, 2, 3, 4, 5].map(n => `<option value="${n}"${x.rir === n ? ' selected' : ''}>${n} rép.</option>`).join('')}</select></label>` +
+      `<button type="button" class="btn btn-discret danger" data-act="mu-s-x" data-e="${i}" data-s="${j}">Retirer</button></div>`;
+  }
+  return h;
+}
+
+function carteExercice(e, i, b, snap, ctx) {
+  const d = derniere(snap, e.k, b.date), chrono = estChrono(e, snap);
+  const det = !!e.det || e.sets.some(x => x.rir != null), menu = ctx.menu === i;
+  return `<section class="carte mu-ex" aria-labelledby="mu-ex-${i}"><div class="mu-exh"><h2 id="mu-ex-${i}">${esc(libelle(snap, e.k))}</h2>` +
+    `<button type="button" class="btn-icone" data-act="mu-menu" data-e="${i}" aria-expanded="${menu}" aria-controls="mu-opt-${i}" aria-label="Options de l’exercice">⋯</button></div>` +
+    (menu ? `<div class="mu-opt" id="mu-opt-${i}">` +
+      (parHaltereCatalogue(snap, e.k) ? '<p class="texte-doux">Charge par haltère (toujours pour cet exercice)</p>' : `<label class="case"><input type="checkbox" data-mu="haltere" data-e="${i}"${parHaltere(e) ? ' checked' : ''}> Charge par haltère</label>`) +
+      `<button type="button" class="btn btn-secondaire" data-act="mu-chrono" data-e="${i}">${chrono ? 'Compter en répétitions' : 'Compter en durée'}</button>` +
+      `<label class="champ"><span>Note sur l’exercice</span><input type="text" data-mu="exnote" data-e="${i}" value="${esc(e.note || '')}"></label>` +
+      `<button type="button" class="btn btn-discret danger" data-act="mu-ex-x" data-e="${i}">Retirer l’exercice</button></div>` : '') +
+    (d ? `<p class="mu-der">Dernière fois : ${esc(resume(d.sets))} <span>· ${jl(d.date)}</span></p>` : '') +
+    (e.sets.length ? `<div class="mu-col" aria-hidden="true"><span>Faite</span><span>kg</span><span>${chrono ? 'secondes' : 'répétitions'}</span></div>` : '') +
+    e.sets.map((x, j) => serie(x, i, j, snap, e.k, chrono, det)).join('') +
+    `<div class="mu-exb"><button type="button" class="btn btn-secondaire" data-act="mu-s-add" data-e="${i}">+ Série</button>` +
+    `<button type="button" class="btn btn-discret" data-act="mu-det" data-e="${i}" aria-expanded="${det}">${det ? 'Masquer les détails' : 'Réserve, retrait'}</button></div>` +
+    (e.note && !menu ? `<p class="texte-doux">Note : ${esc(e.note)}</p>` : '') + '</section>';
+}
+
+/** Message sous le bouton « Envoyer » : ce qui manque ou ce qui ne partira pas (prévenir sans bloquer). */
+export function avantEnvoi(b) {
+  if (sansSaisie(b)) return 'Remplis au moins une série pour pouvoir envoyer.';
+  const nc = nonCochees(b), n = sansSerie(b);
+  const l = [];
+  if (nc) l.push(`${nc} série${nc > 1 ? 's' : ''} pas cochée${nc > 1 ? 's' : ''} : on te demandera à l’envoi.`);
+  if (n) l.push(`${n} exercice${n > 1 ? 's' : ''} sans série ${n > 1 ? 'seront ignorés' : 'sera ignoré'}.`);
+  return l.join(' ');
 }
 
 export function editeur(b, snap, ctx) {
   const B = bloc(snap) || { typologies: [] };
   const typs = B.typologies || [];
-  const statut = b.erreur ? 'Refusée par le PC : ' + b.erreur : b.session_id != null || b.etat === 'envoye' ? 'Enregistrée' : 'Brouillon sur ce téléphone';
-  const ty = typeDesExercices(b, snap), nc = nonCochees(b);
+  const ty = typeDesExercices(b, snap);
+  const e = etatBrouillon(b, ctx.actions, { enCours: ctx.enCours });
   return `<div class="mu-ed">` +
-    `<div class="titre-vue"><button type="button" class="bt2" data-act="mu-fermer">‹ Séances</button><div class="m mu-etat${b.erreur ? ' err' : ''}">${esc(statut)}</div></div>` +
-    `<div class="mu-tete"><select data-mu="typ" aria-label="Type de séance">${typs.map(t => `<option value="${esc(t.title)}"${t.title === b.typ ? ' selected' : ''}>${esc(t.label)}</option>`).join('')}</select>` +
-    `<input type="date" data-mu="date" value="${esc(b.date)}" aria-label="Date"></div>` +
-    (ty && ty.mismatch ? `<div class="mu-kind" role="note"><span>Exercices plutôt <b>${esc(ty.label)}</b> : le type ne correspond pas.</span>${ty.title ? `<button type="button" class="bt2" data-act="mu-kind" data-t="${esc(ty.title)}">Passer en ${esc(ty.label)}</button>` : ''}</div>` : '') +
-    `<input type="text" class="mu-titre" data-mu="title" value="${esc(b.title === b.typ ? '' : b.title)}" placeholder="Titre (facultatif) · ${esc(libTyp(snap, b.typ))}" aria-label="Titre de la séance">` +
-    b.ex.map((e, i) => {
-      const d = derniere(snap, e.k, b.date);
-      return `<section class="mu-ex"><div class="mu-exh"><b>${esc(libelle(snap, e.k))}</b>` +
-        `<button type="button" class="mu-x" data-act="mu-ex-x" data-e="${i}" aria-label="Retirer l’exercice">×</button></div>` +
-        (d ? `<div class="m">La dernière fois : ${esc(resume(d.sets))} <small>(${jl(d.date)})</small></div>` : '') +
-        (e.sets.length ? `<div class="mu-col"><span>kg</span><span>${estChrono(e, snap) ? 'durée (s)' : 'rép.'}</span></div>` : '') +
-        e.sets.map((x, j) => serie(x, i, j, snap, e.k, estChrono(e, snap))).join('') +
-        `<div class="mu-opt">${parHaltereCatalogue(snap, e.k) ? '<span class="m">Charge par haltère</span>' : `<label><input type="checkbox" data-mu="haltere" data-e="${i}"${parHaltere(e) ? ' checked' : ''}> Charge par haltère</label>`}` +
-        `<button type="button" class="bt2" data-act="mu-chrono" data-e="${i}">${estChrono(e, snap) ? 'Passer en répétitions' : 'Passer en durée'}</button></div>` +
-        `<div class="mu-bas"><button type="button" class="bt2" data-act="mu-s-add" data-e="${i}">+ Série</button>` +
-        `<input type="text" data-mu="exnote" data-e="${i}" value="${esc(e.note || '')}" placeholder="Note" aria-label="Note sur l’exercice"></div></section>`;
-    }).join('') +
-    `<div class="mu-aj"><input type="search" data-mu="filtre" autocomplete="off" placeholder="Rechercher un exercice" aria-label="Rechercher un exercice dans la liste">` +
-    `<select data-mu="ajout" aria-label="Ajouter un exercice">${optionsAjout(snap, b, ctx.perso, '')}</select>` +
-    (ctx.libre ? `<div class="mu-libre"><input type="text" data-mu="libre" placeholder="Nom de l’exercice" aria-label="Nom du nouvel exercice"><button type="button" class="bt2 pri" data-act="mu-libre-ok">Ajouter</button></div>` : '') +
-    `</div><textarea data-mu="note" rows="2" placeholder="Note de séance" aria-label="Note de séance">${esc(b.note || '')}</textarea>` +
-    (sansSerie(b) && !vide(b) ? `<div class="m mu-ign" role="status">${sansSerie(b)} exercice${sansSerie(b) > 1 ? 's' : ''} sans série ${sansSerie(b) > 1 ? 'seront ignorés' : 'sera ignoré'} à l’envoi</div>` : '') +
-    `<div class="m mu-nc" role="status">${nc ? `${nc} série${nc > 1 ? 's' : ''} non cochée${nc > 1 ? 's' : ''} : ${nc > 1 ? 'elles ne seront pas comptées' : 'elle ne sera pas comptée'}` : vide(b) ? 'Coche les séries faites pour les enregistrer' : ''}</div>` +
-    `<div class="act mu-act"><button type="button" class="bt2 pri mu-gros" data-act="mu-env"${vide(b) ? ' disabled' : ''}>Enregistrer</button>` +
-    `<button type="button" class="bt2 rouge" data-act="mu-suppr">${ctx.confirmer ? 'Oui, supprimer' : enregistree(b) ? 'Supprimer la séance' : 'Supprimer le brouillon'}</button></div></div>`;
+    `<div class="mu-statut" role="status">${e ? pastille(e) : ''}${b.erreur ? `<span class="texte-danger">${esc(b.erreur)}</span>` : ''}</div>` +
+    `<div class="mu-tete"><label class="champ"><span>Type</span><select data-mu="typ">${typs.map(t => `<option value="${esc(t.title)}"${t.title === b.typ ? ' selected' : ''}>${esc(t.label)}</option>`).join('')}</select></label>` +
+    `<label class="champ"><span>Date</span><input type="date" data-mu="date" value="${esc(b.date)}"></label></div>` +
+    (ty && ty.mismatch ? `<div class="mu-kind" role="note"><span>Exercices plutôt <b>${esc(ty.label)}</b> : le type ne correspond pas.</span>${ty.title ? `<button type="button" class="btn btn-secondaire" data-act="mu-kind" data-t="${esc(ty.title)}">Passer en ${esc(ty.label)}</button>` : ''}</div>` : '') +
+    `<label class="champ"><span>Titre (facultatif)</span><input type="text" data-mu="title" value="${esc(b.title === b.typ ? '' : b.title)}" placeholder="${esc(libTyp(snap, b.typ))}"></label>` +
+    b.ex.map((x, i) => carteExercice(x, i, b, snap, ctx)).join('') +
+    `<div class="mu-aj">${champ('mu-ajout', { etiquette: 'Ajouter un exercice', placeholder: 'Rechercher : développé, squat…' })}</div>` +
+    `<label class="champ"><span>Note de séance</span><textarea data-mu="note" rows="2">${esc(b.note || '')}</textarea></label>` +
+    `<button type="button" class="btn btn-discret danger mu-suppr" data-act="mu-suppr">${enregistree(b) ? 'Supprimer la séance' : 'Supprimer le brouillon'}</button>` +
+    `<div class="mu-act"><p class="mu-nc" role="status">${esc(avantEnvoi(b))}</p>` +
+    `<button type="button" class="btn btn-principal btn-large" data-act="mu-env"${sansSaisie(b) ? ' disabled' : ''}>Envoyer</button></div></div>`;
 }
 
 /** Séance déjà connue du PC (ouverte depuis le PC ou déjà envoyée) : la supprimer passe par le PC. */
 export const enregistree = b => b.session_id != null || b.etat === 'envoye' || !!b.action_id;
 
+const nex = s => { const n = (s.exercises || s.ex || []).length; return n + ' exercice' + (n > 1 ? 's' : ''); };
+
 export function accueil(snap, brouillons, ctx) {
   const B = bloc(snap);
-  if (!B) return '<p class="m">Le PC doit être mis à jour pour la saisie muscu (instantané sans bloc muscu).</p>';
+  if (!B) return '<div class="vide"><p>La saisie muscu n’est pas encore disponible : elle arrivera avec la prochaine mise à jour des données.</p></div>';
   if (ctx.choix) {
-    return `<div class="titre-vue"><button type="button" class="bt2" data-act="mu-fermer">‹ Séances</button><h2>Nouvelle séance</h2></div>` +
-      `<div class="mu-typs">${B.typologies.map(t => `<button type="button" class="bt2" data-act="mu-typ" data-t="${esc(t.title)}">${esc(t.label)}</button>`).join('')}</div>`;
+    return `<h2 class="titre-section">Quel type de séance ?</h2>` +
+      `<div class="mu-typs">${B.typologies.map(t => `<button type="button" class="btn btn-secondaire btn-large" data-act="mu-typ" data-t="${esc(t.title)}">${esc(t.label)}</button>`).join('')}</div>` +
+      `<button type="button" class="btn btn-discret" data-act="mu-fermer">Annuler</button>`;
   }
   const uids = new Set(brouillons.map(b => b.uid)), ids = new Set(brouillons.map(b => b.session_id).filter(x => x != null));
   const supp = new Set((ctx.actions || []).filter(a => a.type === 'delete_strength_session').map(a => a.payload.session_id ?? a.payload.uid));
   const pc = (B.sessions || []).filter(s => !ids.has(s.id) && !(s.uid && uids.has(s.uid)) && !supp.has(s.id) && !(s.uid && supp.has(s.uid))).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
-  const nex = s => { const n = (s.exercises || s.ex || []).length; return n + ' exercice' + (n > 1 ? 's' : ''); };
   const titre = x => (x.title && x.title !== (x.typ || x.title) ? x.title : libTyp(snap, x.typ || x.title));
   const pv = ctx.prevu;
-  return (pv ? `<div class="mu-prevu"><span>Prévu aujourd’hui : <b>${esc(pv.label)}</b></span><button type="button" class="bt2 pri" data-act="mu-commencer" data-i="${pv.i}">Commencer</button></div>` : '') +
-    `<div class="act"><button type="button" class="bt2${pv ? '' : ' pri'} mu-gros" data-act="mu-nouveau">+ Nouvelle séance muscu</button></div>` +
-    (brouillons.length ? '<h2 class="mu-h">Sur ce téléphone</h2><div class="lst">' + brouillons.map(b =>
-      `<button type="button" class="bt2" data-act="mu-ouvrir" data-u="${esc(b.uid)}">${jl(b.date)} · ${esc(titre(b))} <small>· ${nex(b)} · ${b.erreur ? 'refusée' : b.etat === 'envoye' ? 'enregistrée' : 'brouillon'}</small></button>`).join('') + '</div>' : '') +
-    '<h2 class="mu-h">Séances récentes</h2>' +
-    (pc.length ? '<div class="lst">' + pc.map(s => `<button type="button" class="bt2" data-act="mu-editer" data-id="${s.id}">${jl(s.date)} · ${esc(libTyp(snap, s.title))} <small>· ${nex(s)}${s.kind_check && s.kind_check.mismatch ? ` · <span class="enatt">exercices plutôt ${esc(s.kind_check.label)}</span>` : ''}</small></button>`).join('') + '</div>'
-      : '<p class="m">Aucune séance muscu ces trois dernières semaines.</p>');
+  const ligne = (act, attr, t, sous, droite) => `<li><button type="button" class="ligne" data-act="${act}" ${attr}><span class="ligne-t"><b>${t}</b><small>${sous}</small></span>${droite || ''}</button></li>`;
+  const garde = brouillons.filter(b => etatBrouillon(b, ctx.actions, { enCours: ctx.enCours }));
+  return (pv ? `<div class="carte carte-action"><div><span class="texte-doux">Prévu aujourd’hui</span><b>${esc(pv.label)}</b></div><button type="button" class="btn btn-principal" data-act="mu-commencer" data-i="${pv.i}">Commencer</button></div>` : '') +
+    `<button type="button" class="btn ${pv ? 'btn-secondaire' : 'btn-principal'} btn-large" data-act="mu-nouveau">+ Nouvelle séance</button>` +
+    (garde.length ? '<h2 class="titre-section">Sur ce téléphone</h2><ul class="liste">' + garde.map(b =>
+      ligne('mu-ouvrir', `data-u="${esc(b.uid)}"`, `${jl(b.date)} · ${esc(titre(b))}`, nex(b), pastille(etatBrouillon(b, ctx.actions, { enCours: ctx.enCours })))).join('') + '</ul>' : '') +
+    '<h2 class="titre-section">Séances récentes</h2>' +
+    (pc.length ? '<ul class="liste">' + pc.map(s => ligne('mu-editer', `data-id="${s.id}"`, `${jl(s.date)} · ${esc(libTyp(snap, s.title))}`,
+      nex(s) + (s.kind_check && s.kind_check.mismatch ? ` · exercices plutôt ${esc(s.kind_check.label)}` : ''), s.uid && ctx.recents && ctx.recents.has(s.uid) ? pastille('applique') : '')).join('') + '</ul>'
+      : '<div class="vide"><p>Aucune séance muscu ces trois dernières semaines.</p></div>');
 }
