@@ -13172,5 +13172,69 @@
    "last_error": null
   },
   "has_history": true
- }
+ },
+ "proposals": [
+  {
+   "id": 41,
+   "title": "Semaine allégée avant le seuil",
+   "created_at": "2026-11-18T07:40:00+01:00",
+   "first_date": "2026-11-19",
+   "last_date": "2026-11-26",
+   "reason": "Charge osseuse proche du maximum toléré et ressenti de jambes lourdes ces deux derniers jours. On raccourcit le footing de jeudi, on retire la séance de lignes droites et on décale la sortie longue d’un jour (mesuré : charge 7 j ; hypothèse : la récupération suffira).",
+   "summary": "2 séances modifiées, 1 retirée, 1 ajoutée, 1 semaine · du jeu. 19/11 au dim. 22/11 · 1 alerte",
+   "plan_changed_since": false,
+   "new_plan": false,
+   "warnings": [
+    {
+     "level": "info",
+     "text": "Sortie longue : 85 min, sous le pic des 30 derniers jours (91 min)."
+    }
+   ],
+   "lines": [
+    {
+     "kind": "change",
+     "before": "jeu. 19/11 · Footing 45 min — 45 min à 5:20-5:45 /km",
+     "text": "jeu. 19/11 · Footing 35 min — 35 min à 5:20-5:45 /km"
+    },
+    {
+     "kind": "remove",
+     "text": "sam. 21/11 · Footing 36 min + lignes droites — échauffement 15 min · 6 × (100 m, récup 60 s) · retour au calme 10 min"
+    },
+    {
+     "kind": "change",
+     "before": "dim. 22/11 · Sortie longue 91 min — 91 min à 5:25-5:50 /km",
+     "text": "dim. 22/11 · Sortie longue 85 min — 85 min à 5:25-5:50 /km"
+    },
+    {
+     "kind": "add",
+     "text": "sam. 21/11 · Footing 30 min — 30 min à 5:30-5:55 /km"
+    },
+    {
+     "kind": "week",
+     "text": "Semaine du lun. 16/11 : semaine allégée · charge réduite"
+    }
+   ],
+   "more": 0
+  },
+  {
+   "id": 42,
+   "title": "Seuil 3 × 10 min décalé au mardi",
+   "created_at": "2026-11-17T18:05:00+01:00",
+   "first_date": "2026-11-24",
+   "last_date": "2026-11-24",
+   "reason": "Maxime a un déplacement mercredi : on garde la séance clé, un jour plus tôt.",
+   "summary": "1 séance modifiée · le lun. 23/11",
+   "plan_changed_since": false,
+   "new_plan": false,
+   "warnings": [],
+   "lines": [
+    {
+     "kind": "change",
+     "before": "mar. 24/11 · Seuil 3 × 10 min — échauffement 15 min · 3 × (10 min à 4:22-4:30 /km, récup 2 min) · retour au calme 10 min",
+     "text": "lun. 23/11 · Seuil 3 × 10 min — échauffement 15 min · 3 × (10 min à 4:22-4:30 /km, récup 2 min) · retour au calme 10 min"
+    }
+   ],
+   "more": 0
+  }
+ ]
 }

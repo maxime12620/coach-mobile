@@ -23,6 +23,8 @@ export const f1 = x => (Math.round((x || 0) * 10) / 10).toFixed(1).replace('.', 
 // Durée : « 59 min » sous l'heure, « 1 h 05 » au-delà (jamais « 0 h 59 »).
 export const fh = h => { const m = Math.round((h || 0) * 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
 export const dd = s => { const d = jour(s); return d.getDate() + '/' + (d.getMonth() + 1); };
+/** Nom d'une semaine (lundi `ws`) : par ses dates, jamais par un numéro (Maxime, 14/12/2026) : « Semaine du 14/12 ». */
+export const nomSemaine = ws => 'Semaine du ' + dd(ws);
 export const JL = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 export const jl = d => JL[jour(d).getDay()] + ' ' + dd(d);
 const JLONG = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
@@ -243,7 +245,7 @@ export function construire(snap, pend = [], opts = {}) {
     for (let ws = premier, n = 0; ws <= dernier; ws = addD(ws, 7), n++) {
       const pw = PW.get(ws) || {};
       const ph = phases.find(p => p.start <= addD(ws, 6) && (!p.end || p.end >= ws));
-      W.push({ n: n + 1, ws, we: addD(ws, 6), rec: !!pw.is_light, tgt: pw.target_km ?? null, ph: pw.phase || (ph && ph.name) || '' });
+      W.push({ n: n + 1, lab: nomSemaine(ws), ws, we: addD(ws, 6), rec: !!pw.is_light, tgt: pw.target_km ?? null, ph: pw.phase || (ph && ph.name) || '' });
     }
   }
   if (W.length) [...S, ...H].forEach(s => { const k = ecart(W[0].ws, s.d); s.w = Math.floor(k / 7); s.j = ((k % 7) + 7) % 7; });

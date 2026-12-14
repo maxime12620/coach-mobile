@@ -218,6 +218,13 @@ function appliquerDemo(snap, a, at) {
     }
     return ack('applied', p.reset ? 'Rattachement automatique rétabli' : p.session_id == null ? 'Activité laissée hors plan' : 'Activité rattachée');
   }
+  if (a.type === 'proposal_decision') {
+    const L = snap.proposals || [];
+    const k = L.findIndex(x => x.id === p.proposal_id);
+    if (k < 0) return ack('conflict', 'proposition déjà traitée (sur le PC ou une autre action)');
+    L.splice(k, 1);
+    return ack('applied', p.decision === 'accept' ? 'Proposition acceptée' : 'Proposition refusée');
+  }
   if (a.type === 'meal_item' || a.type === 'water') {
     const N = snap.nutrition;
     if (!N || N.error) return ack('conflict', 'alimentation pas encore disponible');

@@ -414,6 +414,7 @@ main { max-width: 680px; margin: 0 auto; padding: var(--e-3) var(--e-4) var(--e-
 .pt2 b { font: 700 var(--t-16) var(--police-titre); color: var(--c-texte-fort); }
 .pt2 .ico { width: 15px; height: 15px; }
 .pbar { position: relative; margin-top: 6px; }
+.pbar .ptgt { position: absolute; top: -2px; width: 2px; height: 11px; margin-left: -1px; background: var(--c-texte-doux); border-radius: 1px; }
 .pz { display: flex; height: 7px; overflow: hidden; border-radius: 3px; background: var(--c-surface-2); }
 .pz i { display: block; height: 100%; }
 .pz.pale i { opacity: .32; }
@@ -531,6 +532,11 @@ body.glisse, html:has(body.glisse) { overflow-x: hidden; }
 .carte-action { display: flex; align-items: center; gap: var(--e-3); border-left: 4px solid var(--c-indigo); margin-bottom: var(--e-3); }
 .carte-action > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .carte-action b { font: 600 var(--t-18) var(--police-titre); color: var(--c-primaire); }
+.mu-filtres { margin-bottom: var(--e-2); }
+.mu-q { margin: 0 0 var(--e-2); }
+.mu-semaine { display: flex; justify-content: space-between; align-items: baseline; gap: var(--e-2); margin: var(--e-4) 0 var(--e-1); padding-bottom: var(--e-1); border-bottom: 2px solid var(--c-primaire-clair); font-size: var(--t-14); color: var(--c-primaire); }
+.mu-semaine small { font-size: var(--t-12); font-weight: 400; color: var(--c-texte-doux); }
+#mu-histo > .btn { margin-top: var(--e-3); }
 .mu-typs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--e-2); margin: var(--e-2) 0 var(--e-4); }
 .mu-typs .btn { min-height: 64px; font-size: var(--t-18); }
 
@@ -797,3 +803,23 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .maj-erreur { background: var(--c-danger-clair); }
 .maj-erreur b { color: var(--c-danger); }
 .maj .maj-act { flex: none; min-height: var(--tactile); font-weight: 700; }
+
+/* ---------- propositions du coach (D82) ---------- */
+.carte-propositions { border-left-color: var(--c-accent); }
+.prop h3 { font-size: var(--t-18); }
+.prop-motif { margin: var(--e-2) 0 0; }
+.prop-ws, .prop-ls { list-style: none; margin: var(--e-3) 0 0; padding: 0; }
+.prop-w { padding: var(--e-2) var(--e-3); margin-top: var(--e-1); border-radius: var(--r-champ); background: var(--c-alerte-clair); font-size: var(--t-14); }
+.prop-w b { color: var(--c-alerte-texte); }
+.prop-w-info { background: var(--c-info-clair); }
+.prop-w-info b { color: var(--c-info-texte); }
+.prop-l { display: flex; gap: var(--e-2); padding: var(--e-2) 0; border-top: 1px solid var(--c-bordure); }
+.prop-l:first-child { border-top: 0; }
+.prop-s { flex: none; width: 22px; font-weight: 700; color: var(--c-primaire); text-align: center; }
+.prop-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.prop-avant { color: var(--c-texte-doux); font-size: var(--t-14); }
+.prop-apres b { font-weight: 600; color: var(--c-texte-fort); }
+.prop-plus { padding: var(--e-2) 0; }
+.prop-resume { margin: var(--e-2) 0 0; color: var(--c-primaire); }
+.prop-detail { margin-top: var(--e-3); }
+.prop-detail > summary { display: flex; align-items: center; min-height: var(--tactile); cursor: pointer; color: var(--c-primaire); font-weight: 600; }

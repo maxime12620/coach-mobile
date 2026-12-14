@@ -4,14 +4,18 @@
 //    natif, il est téléchargé en arrière-plan (empreinte SHA-256 vérifiée par le module natif), puis « Mettre à jour »
 //    recharge l'appli. Au lancement suivant, un contenu prêt s'applique seul s'il n'y a rien en cours de saisie. S'il
 //    ne démarre pas, le module natif revient à la version précédente.
-// 2. Appli complète (APK, quand le code natif change) : bandeau « Nouvelle version de l'appli · Installer » :
+// 2. Appli complète (APK, quand le code natif change) : bandeau « Nouvelle version de l'appli · Mettre à jour » :
 //    téléchargement, puis installeur Android ; l'utilisateur confirme, et la première fois autorise Coach à installer.
 // Jamais pendant une saisie non envoyée : on propose d'abord d'envoyer.
-// Recherche au lancement et à la reprise (au plus une fois par heure), ou à la demande dans Réglages.
+// Recherche au lancement et à la reprise (au plus une fois par heure), après chaque synchro (bouton Synchroniser et
+// synchro automatique, au plus une fois par minute), ou à la demande dans Réglages. Une mise à jour trouvée s'affiche
+// d'elle-même dans un bandeau à un seul bouton « Mettre à jour » (contenu comme appli complète).
 // Fonctions pures et contrôleur `creer(natif, ctx)` sans DOM : testés par tests/maj.test.mjs.
 import { brouillonNonEnvoye } from './etat.js';
 
 export const INTERVALLE_MS = 3600e3;
+/** Écart minimal entre deux recherches déclenchées par une synchro (la synchro peut repartir toutes les minutes). */
+export const ECART_SYNCHRO_MS = 60e3;
 const CLE_DERNIERE = 'coach-maj-derniere';
 const HEX64 = /^[0-9a-f]{64}$/, NATIF = /^[0-9a-f]{16}$/;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -64,7 +68,7 @@ export function decider(m, local) {
   return null;
 }
 
-export const aVerifier = (derniere, maintenant, force) => !!force || !derniere || maintenant - derniere >= INTERVALLE_MS;
+export const aVerifier = (derniere, maintenant, force, ecart = INTERVALLE_MS) => !!force || !derniere || maintenant - derniere >= ecart;
 
 /** Peut-on mettre à jour maintenant ? Non si une saisie est ouverte, ou si des saisies ne sont pas parties. */
 export function garde({ actions = [], brouillons = [], formulaire = false } = {}) {
@@ -105,7 +109,7 @@ export function vueBandeau(S) {
   if (S.retour) return { ton: 'erreur', html: '<span><b>La nouvelle version n’a pas démarré</b> · l’appli est revenue à la précédente, rien n’est perdu</span>' + x };
   if (S.ferme || !S.offre) return null;
   if (S.phase === 'pret') return { ton: 'info', html: `<span><b>Nouvelle version prête</b> · quelques secondes</span>${bouton('maj-appliquer', 'Mettre à jour')}${x}` };
-  if (S.phase === 'apk') return { ton: 'info', html: `<span><b>Nouvelle version de l’appli</b>${S.offre.taille ? ' · ' + mo(S.offre.taille) : ''}</span>${bouton('maj-appliquer', 'Installer')}${x}` };
+  if (S.phase === 'apk') return { ton: 'info', html: `<span><b>Nouvelle version de l’appli</b>${S.offre.taille ? ' · ' + mo(S.offre.taille) : ''}</span>${bouton('maj-appliquer', 'Mettre à jour')}${x}` };
   return null;
 }
 
@@ -122,7 +126,7 @@ export function vueReglages(S) {
   else if (S.phase === 'apk') etat = `Nouvelle version de l’appli disponible${S.offre && S.offre.taille ? ' (' + mo(S.offre.taille) + ')' : ''}.`;
   else if (S.aJour && S.verifieA) { etat = 'À jour · vérifié à ' + heure(S.verifieA); cls = ' res-ok'; }
   const occupe = S.verif || ['telechargement', 'apk-telechargement', 'application'].includes(S.phase);
-  const action = S.phase === 'pret' ? 'Mettre à jour' : S.phase === 'apk' ? 'Installer la nouvelle version' : '';
+  const action = S.phase === 'pret' || S.phase === 'apk' ? 'Mettre à jour' : '';
   return '<section class="reglages-bloc" id="maj-reglages"><h2 class="titre-section">Appli</h2>' +
     `<p class="texte-doux">Version ${esc(i.versionName || '?')}${contenu ? ' · contenu du ' + contenu : ''}</p>` +
     `<p class="res${cls}" role="status">${esc(etat)}</p>` +
@@ -164,10 +168,12 @@ export function creer(natif, ctx) {
     return verifier(false);
   }
 
-  async function verifier(force) {
+  // origine : 'synchro' (après une synchro : écart d'une minute au lieu d'une heure), sinon lancement, reprise ou
+  // Réglages. Une recherche automatique n'affiche une erreur réseau que dans Réglages.
+  async function verifier(force, origine) {
     if (occupe()) return;
     const t = maintenant();
-    if (!aVerifier(lireDerniere(), t, force)) return;
+    if (!aVerifier(lireDerniere(), t, force, origine === 'synchro' ? ECART_SYNCHRO_MS : INTERVALLE_MS)) return;
     S.verif = true; if (force) { S.erreur = null; S.aJour = false; }
     rendu();
     try {
@@ -263,6 +269,12 @@ export function creer(natif, ctx) {
     }
   }
 
+  /** Après une synchro de l'appli. `manuel` (bouton Synchroniser) : un bandeau refermé pour la même version revient. */
+  async function apresSynchro(manuel) {
+    if (manuel && S.ferme) { S.ferme = false; rendu(); }
+    return verifier(false, 'synchro');
+  }
+
   async function reprise() {
     if (S.quitte) return;
     if (S.attenteAutorisation) {
@@ -294,7 +306,7 @@ export function creer(natif, ctx) {
     }
   }
 
-  return { demarrer, verifier, appliquer, reprise, agir, etat: () => S };
+  return { demarrer, verifier, apresSynchro, appliquer, reprise, agir, etat: () => S };
 }
 
 // ---------- branchement dans l'appli (js/app.js) ----------
@@ -327,6 +339,8 @@ export function demarrer(ctx) {
   return C;
 }
 
+/** À appeler à la fin de chaque synchro (bouton et automatique) ; sans effet dans la PWA. */
+export const apresSynchro = manuel => (C ? C.apresSynchro(!!manuel).catch(e => console.error('maj : après synchro', e)) : undefined);
 /** Bloc « Appli » de Réglages (vide dans la PWA). */
 export const sectionReglages = () => (C ? vueReglages(C.etat()) : '');
 /** Clics data-act="maj-…". */

@@ -11,6 +11,7 @@ import * as ET from './etat.js';
 import * as MAJ from './maj.js';
 import { pastille, ICONES } from './ui.js';
 import * as RC from './recherche.js';
+import * as PR from './propositions.js';
 import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
 const Q = new URLSearchParams(location.search);
@@ -32,7 +33,7 @@ const E = {
   occupe: false, msg: '', msgErr: false, horsLigne: false, horsLigneForce: false, derniere: null,
   ecranPlein: null, // 'reglages' | 'envois' : écrans ouverts depuis l'en-tête, refermés par « ‹ » ou le bouton retour
   // saisie muscu (D68) : brouillons gardés sur le téléphone jusqu'à l'accusé du PC, exercices ajoutés à la main
-  mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null },
+  mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } },
   retours: [],      // retours sur l'appli envoyés depuis ce téléphone (D75) : {id, date, screen, text}
   retourSaisie: { text: '', screen: '' },
   // alimentation (D78) : jour affiché, onglet, « Pourquoi » déplié, fenêtre des tendances, fenêtre de saisie
@@ -71,6 +72,7 @@ function libAction(a) {
     case 'edit_session': return 'Intitulé et type · ' + (p.title || t(p.session_id));
     case 'delete_strength_session': return 'Suppression d’une séance de muscu';
     case 'link_activity': return 'Rattachement d’une activité';
+    case 'proposal_decision': return PR.libelleDecision(p);
     case 'app_feedback': return 'Retour sur l’appli';
     case 'meal_item': return `Alimentation · ${p.op === 'add' ? 'ajout' : p.op === 'update' ? 'modification' : 'retrait'}${p.label ? ' · ' + p.label : ''}${p.date ? ' · ' + jl(p.date) : ''}`;
     case 'water': return `Eau · ${AL.litres(p.ml)} · ${jl(p.date)}`;
@@ -136,6 +138,8 @@ async function syncUneFois(manuel) {
   } finally {
     E.occupe = false;
     modele(); rendre();
+    // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
+    if (!E.horsLigne) MAJ.apresSynchro(manuel);
     // fenêtre de détail ouverte : la rafraîchir, sauf pendant une saisie
     const saisie = c.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
     if (ouverte && E.ecran === 'detail' && !saisie) {
@@ -289,7 +293,21 @@ function rendre(defiler) {
     if (defiler || !E.planPlace) { versSemaineCourante(); E.planPlace = true; }
     return;
   }
-  vue.innerHTML = carteAEnvoyer() + vAujourdhui(M, ctxDetail());
+  vue.innerHTML = carteAEnvoyer() + PR.encart(propositions()) + vAujourdhui(M, ctxDetail());
+}
+
+// Propositions du coach à décider (D83) : celles de l'instantané, moins celles déjà décidées ici (masquées tout de suite).
+const propositions = () => PR.visibles(E.snap, E.actions);
+function ouvrirPropositions(garder) {
+  E.cur = -1;
+  ouvrir(PR.fenetre(propositions()), garder);
+}
+async function decider(id, decision) {
+  const p = propositions().find(x => x.id === id); if (!p) return;
+  fermerFeuille();
+  await ajouterAction('proposal_decision', PR.actionDecision(p, decision));
+  if (propositions().length) ouvrirPropositions(true); else fermer();
+  bandeau(decision === 'accept' ? 'Acceptée' : 'Refusée', p.title);
 }
 
 // Séances muscu gardées sur ce téléphone (pas envoyées ou refusées) : rappelées en tête d'Aujourd'hui jusqu'à leur envoi.
@@ -454,7 +472,7 @@ function apercu(op) {
   E.pend = op;
   const lib = libAction({ ...op });
   ouvrir(`<h3 id="fen-titre">Aperçu</h3><div class="m">${esc(lib)}</div><div class="ap"><table>` +
-    [...sem].sort((x, y) => x - y).map(n => `<tr><td><b>S${M0.W[n].n}</b></td><td>${fk(M0.W[n].km)} → <b>${fk(M1.W[n].km)}</b> km</td><td>${M0.W[n].nr} → ${M1.W[n].nr} sorties</td></tr>`).join('') + '</table>' +
+    [...sem].sort((x, y) => x - y).map(n => `<tr><td><b>${M0.W[n].lab}</b></td><td>${fk(M0.W[n].km)} → <b>${fk(M1.W[n].km)}</b> km</td><td>${M0.W[n].nr} → ${M1.W[n].nr} sorties</td></tr>`).join('') + '</table>' +
     (nouv.length ? nouv.map(x => `<div class="al2">⚠ ${esc(x)}</div>`).join('') : '<div class="ok2">Aucune nouvelle alerte</div>') +
     '</div><div class="m">Appliqué tout de suite ici, puis envoyé.</div>' +
     '<div class="act"><button class="btn btn-principal" data-act="valider">Valider</button><button class="btn btn-secondaire" data-act="annuler">Annuler</button></div>');
@@ -546,7 +564,7 @@ async function envoyerLien(aid, sid, reset) {
 function dlgDeplacer(s, n) {
   const M = E.M; n = Math.max(0, Math.min(M.W.length - 1, n)); const w = M.W[n];
   ouvrir(`<h3 id="fen-titre">Déplacer · ${esc(nomSeance(s))}</h3><div class="m">Actuellement ${jl(s.d)}</div>` +
-    `<div class="titre-vue" style="margin-top:10px"><span class="fl2"><button data-act="dep-w" data-n="${n - 1}" aria-label="Semaine précédente"${n <= 0 ? ' disabled' : ''}>‹</button><button data-act="dep-w" data-n="${n + 1}" aria-label="Semaine suivante"${n >= M.W.length - 1 ? ' disabled' : ''}>›</button></span><div><b>Semaine ${w.n}</b></div></div><div class="lst">` +
+    `<div class="titre-vue" style="margin-top:10px"><span class="fl2"><button data-act="dep-w" data-n="${n - 1}" aria-label="Semaine précédente"${n <= 0 ? ' disabled' : ''}>‹</button><button data-act="dep-w" data-n="${n + 1}" aria-label="Semaine suivante"${n >= M.W.length - 1 ? ' disabled' : ''}>›</button></span><div><b>${w.lab}</b></div></div><div class="lst">` +
     [0, 1, 2, 3, 4, 5, 6].map(j => {
       const d = addD(w.ws, j), o = M.S.filter(x => x.d === d && x.id !== s.id);
       const off = !opDeplacement(M, s, d);
@@ -558,7 +576,7 @@ function dlgIntervertir(s, n) {
   const M = E.M; n = Math.max(0, Math.min(M.W.length - 1, n)); const w = M.W[n];
   const o = M.S.filter(x => x.w === n && opInterversion(M, s, x));
   ouvrir(`<h3 id="fen-titre">Intervertir · ${esc(nomSeance(s))}</h3>` +
-    `<div class="titre-vue" style="margin-top:10px"><span class="fl2"><button data-act="int-w" data-n="${n - 1}" aria-label="Semaine précédente"${n <= 0 ? ' disabled' : ''}>‹</button><button data-act="int-w" data-n="${n + 1}" aria-label="Semaine suivante"${n >= M.W.length - 1 ? ' disabled' : ''}>›</button></span><div><b>Semaine ${w.n}</b></div></div><div class="lst">` +
+    `<div class="titre-vue" style="margin-top:10px"><span class="fl2"><button data-act="int-w" data-n="${n - 1}" aria-label="Semaine précédente"${n <= 0 ? ' disabled' : ''}>‹</button><button data-act="int-w" data-n="${n + 1}" aria-label="Semaine suivante"${n >= M.W.length - 1 ? ' disabled' : ''}>›</button></span><div><b>${w.lab}</b></div></div><div class="lst">` +
     (o.length ? o.map(x => `<button class="btn btn-secondaire" data-act="int-ok" data-b="${x.id}">${jl(x.d)} · ${esc(nomSeance(x))}</button>`).join('') : '<p class="m">Aucune séance à venir cette semaine.</p>') +
     '</div><div class="act"><button class="btn btn-secondaire" data-act="retour">Retour</button></div>');
 }
@@ -600,7 +618,7 @@ function vMuscu() {
   const ctx = { ...E.mu, actions: E.actions, enCours: E.occupe };
   if (b) return MU.editeur(b, E.snap, ctx);
   const recents = new Set(E.historique.filter(h => h.type === 'strength_session' && ET.etatHistorique(h) === 'applique').map(h => h.payload && h.payload.uid));
-  return MU.accueil(E.snap, E.mu.brouillons, { ...ctx, prevu: muscuDuJour(), recents });
+  return MU.accueil(E.snap, E.mu.brouillons, { ...ctx, prevu: muscuDuJour(), recents, auj: aujourdhui() });
 }
 // Typologie d'une séance muscu du plan : même titre, sinon même partie du corps (« Muscu pecs et épaules » → Pecs).
 function typologiePour(s) {
@@ -691,6 +709,12 @@ function agirMuscu(a, t) {
       if (b && b.session_id != null && !b.touche && b.etat === 'local') E.mu.brouillons = E.mu.brouillons.filter(x => x !== b);
       quitterEditeur(); return muRendre(true);
     }
+    case 'mu-filtre': E.mu.filtre.typ = t.dataset.f || ''; E.mu.filtre.n = 0; return muRendre();
+    case 'mu-voir': {
+      const x = MU.seancesPC(E.snap, E.mu.brouillons, E.actions).find(y => y.id === +t.dataset.id); if (!x) return;
+      return ouvrirFeuille(`${jl(x.date)} · ${MU.libTyp(E.snap, x.title)}`, MU.detailHistorique(E.snap, x));
+    }
+    case 'mu-plus': E.mu.filtre.n = (E.mu.filtre.n || MU.SEMAINES) + MU.SEMAINES; return muRendre();
     case 'mu-menu': E.mu.menu = E.mu.menu === i ? null : i; return muRendre();
     case 'mu-det': if (b) { const e = b.ex[i]; e.det = !(e.det || e.sets.some(x => x.rir != null)); if (!e.det) e.sets.forEach(x => { x.rir = null; }); sauverMuscu(); muRendre(); } return;
     case 'mu-pm': {
@@ -982,7 +1006,7 @@ async function effacer() {
   await store.toutEffacer();
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
-  Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], historique: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null }, ecranPlein: null, msg: '', msgErr: false, derniere: null });
+  Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], historique: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } }, ecranPlein: null, msg: '', msgErr: false, derniere: null });
   rendre();
   bandeau('Tout est effacé de ce téléphone', '');
 }
@@ -1055,6 +1079,10 @@ async function agir(t) {
     case 'suppr-ok': return s && supprimerSeance(s);
     case 'edit': return s && ouvrirEdition(s);
     case 'edit-ok': return s && validerEdition(s);
+    case 'prop-ouvrir': return ouvrirPropositions();
+    case 'prop-ok': return decider(+t.dataset.p, 'accept');
+    case 'prop-non': { const p = propositions().find(x => x.id === +t.dataset.p); return p && ouvrirFeuille('Refuser cette proposition ?', PR.confirmationRefus(p)); }
+    case 'prop-non-ok': return decider(+t.dataset.p, 'refuse');
     case 'lien': return ouvrirLien(+t.dataset.a);
     case 'lien-ok': return envoyerLien(+t.dataset.a, t.dataset.s ? +t.dataset.s : null, false);
     case 'lien-auto': return envoyerLien(+t.dataset.a, null, true);
@@ -1081,6 +1109,13 @@ c.addEventListener('pointerdown', e => { const sv = e.target.closest && e.target
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'f-cfg') testerEtEnregistrer(); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
+// filtre exercice de l'historique muscu : seule la liste est reconstruite, le clavier reste ouvert
+document.addEventListener('input', e => {
+  const t = e.target.closest('[data-muq]'), box = $('mu-histo'); if (!t || !box) return;
+  Object.assign(E.mu.filtre, { q: t.value, n: 0 });
+  const recents = new Set(E.historique.filter(h => h.type === 'strength_session' && ET.etatHistorique(h) === 'applique').map(h => h.payload && h.payload.uid));
+  box.innerHTML = MU.listeHistorique(E.snap, MU.seancesPC(E.snap, E.mu.brouillons, E.actions), E.mu.filtre, { recents, auj: aujourdhui() });
+});
 document.addEventListener('change', e => { const t = e.target.closest('[data-al]'); if (t && t.tagName === 'SELECT') saisieAlim(t); });
 // retour sur l'appli : saisie gardée sans re-rendu (le clavier reste ouvert)
 const majRetour = e => {

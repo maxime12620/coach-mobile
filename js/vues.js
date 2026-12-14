@@ -86,22 +86,24 @@ export function ligneHors(x) {
 // Une seule barre : le prévu par zone d'intensité (pâle), le réalisé par-dessus en couleur pleine (au-delà du prévu :
 // gris foncé). Semaine à venir : le prévu en plein.
 function barreSemaine(P, montre) {
-  const top = Math.max(P.prevu.km, P.reel.km, 1), pc0 = x => (x / top * 100).toFixed(1);
+  const cible = P.w.tgt || 0, top = Math.max(P.prevu.km, P.reel.km, cible, 1), pc0 = x => (x / top * 100).toFixed(1);
+  // la cible de la semaine n'est qu'un repère (trait), jamais le prévu
+  const rep = cible > 0 ? `<i class="ptgt" style="left:${pc0(cible)}%" title="Cible ${f1(cible)} km"></i>` : '';
   const z = P.zk.map((k, i) => (k > 0 ? `<i style="width:${pc0(k)}%;background:${ZC[i + 1]}"></i>` : '')).join('');
-  if (!montre) return `<div class="pbar" aria-hidden="true"><div class="pz">${z}</div></div>`;
+  if (!montre) return `<div class="pbar" aria-hidden="true"><div class="pz">${z}</div>${rep}</div>`;
   const r = P.reel.km / top;
   const plein = r > 0 ? `<div class="pzr" style="width:${(r * 100).toFixed(1)}%"><div class="pz" style="width:${(100 / r).toFixed(1)}%">${z}</div></div>` : '';
-  return `<div class="pbar" aria-hidden="true"><div class="pz pale">${z}</div>${plein}</div>`;
+  return `<div class="pbar" aria-hidden="true"><div class="pz pale">${z}</div>${plein}${rep}</div>`;
 }
 function legendeSemaine(montre) {
-  return `<div class="pleg">${montre ? '<p>Chiffres : réalisé, puis projeté en fin de semaine (réalisé + séances restantes) et prévu. Barre : prévu par intensité en pâle, réalisé en plein (gris au-delà du prévu).</p>' : '<p>Chiffres et barre : prévu, par intensité.</p>'}` +
+  return `<div class="pleg">${montre ? '<p>Chiffres : réalisé, puis projeté en fin de semaine (réalisé + séances restantes) et prévu. Barre : prévu par intensité en pâle, réalisé en plein (gris au-delà du prévu). Trait : cible de la semaine.</p>' : '<p>Chiffres et barre : prévu, par intensité. Trait : cible de la semaine.</p>'}` +
     `<p class="pleg-i">${ICO.route} km de course · ${ICO.run} temps de course · ${ICO.mus} temps de muscu · séances faites / prévues</p><div class="zl">${[1, 2, 3, 4, 5].map(l => `<span><i style="background:${ZC[l]}"></i>${ZN[l]}</span>`).join('')}</div></div>`;
 }
 function teteSemaine(P) {
   const w = P.w, montre = P.passee || P.encours;
   const L = lignesSemaine(P), ic = { km: ICO.route, course: ICO.run, muscu: ICO.mus, seances: '' };
   const tt = { km: 'Km de course', course: 'Temps de course', muscu: 'Temps de muscu', seances: 'Séances faites' };
-  return `<div class="ptete" data-act="leg-sem" role="button" tabindex="0" aria-label="Afficher la légende de la semaine"><div class="pt1"><b>S${w.n}</b><span>${dd(w.ws)} → ${dd(w.we)}</span>${w.ph ? `<span class="ph">${esc(w.ph)}</span>` : ''}${w.rec ? '<span class="ph">allégée</span>' : ''}${P.encours ? '<span class="enc">cette semaine</span>' : ''}</div>` +
+  return `<div class="ptete" data-act="leg-sem" role="button" tabindex="0" aria-label="Afficher la légende de la semaine"><div class="pt1"><b>${w.lab}</b><span>au ${dd(w.we)}</span>${w.ph ? `<span class="ph">${esc(w.ph)}</span>` : ''}${w.rec ? '<span class="ph">allégée</span>' : ''}${P.encours ? '<span class="enc">cette semaine</span>' : ''}</div>` +
     `<div class="pt2">${L.map(l => `<span title="${tt[l.cle]}">${ic[l.cle]}<b>${l.main}</b><small>${l.tail}</small></span>`).join('')}</div>${barreSemaine(P, montre)}${legendeSemaine(montre)}</div>`;
 }
 export function vPlanning(M, ctx) {
@@ -257,7 +259,7 @@ export function detail(M, s, ctx) {
   const att = s.attente && ctx.envoyes ? ctx.envoyes.find(a => a.id === s.attente) : null;
   let h = `<h3 id="fen-titre">${s.sp === 'r' ? '' : `<span class="psi">${muIco(s)}</span>`}${esc(nomSeance(s))}${et === 'fait' ? '<span class="badge fait">✓ faite</span>' : et === 'manque' ? '<span class="badge hp2">non faite</span>' : ''}</h3>` +
     (s.attente ? `<div class="fiche-etat">${pastille(att ? etatAction(att) : 'envoye', { texte: att && att.etat === 'a_envoyer' ? 'Modification pas encore envoyée' : 'Modification pas encore prise en compte' })}</div>` : '') +
-    `<div class="m">${jlong(s.d)} ${MOIS[jour(s.d).getMonth()]} · S${M.W[s.w] ? M.W[s.w].n : ''}${nomSeance(s) !== s.t && !/^muscu \S+$/i.test(s.t) ? ' · ' + esc(s.t) : ''}</div>`;
+    `<div class="m">${jlong(s.d)} ${MOIS[jour(s.d).getMonth()]}${nomSeance(s) !== s.t && !/^muscu \S+$/i.test(s.t) ? ' · ' + esc(s.t) : ''}</div>`;
   if (O.length > 1) h += `<div class="ong" role="tablist">${O.map(k => `<button type="button" role="tab" data-act="ong" data-o="${k}" class="${k === o ? 'on' : ''}" aria-selected="${k === o}">${NOMS[k]}</button>`).join('')}</div>`;
   else h += '<h4 class="h-prevu">Prévu</h4>';
   h += `<div class="ong-c">${o === 'real' ? partieRealise(M, s) : o === 'an' ? partieAnalyse(s) : partiePrevu(M, s)}</div>`;

@@ -1,9 +1,9 @@
 // Saisie muscu (D68) : brouillons gardés sur le téléphone, envoyés au PC par l'action `strength_session`.
 // Fonctions pures (testées par tests/muscu.test.mjs) puis rendu HTML ; les clics sont gérés par app.js.
-import { esc, jl } from './plan.js';
+import { esc, jl, jour, lundi, ecart } from './plan.js';
 import { etatBrouillon, LIB } from './etat.js';
 import { pastille } from './ui.js';
-import { rechercher, sansDoublon, plier, champ } from './recherche.js';
+import { rechercher, sansDoublon, plier, champ, mots, correspond } from './recherche.js';
 
 const nb = v => (v == null || v === '' ? null : +v);
 const kg = v => String(Math.round(v * 100) / 100).replace('.', ',');
@@ -343,6 +343,19 @@ export const enregistree = b => b.session_id != null || b.etat === 'envoye' || !
 
 const nex = s => { const n = (s.exercises || s.ex || []).length; return n + ' exercice' + (n > 1 ? 's' : ''); };
 
+/** Séances connues du PC (instantané), sans celles qu'un brouillon reprend ni celles dont la suppression est en
+ * attente ; les plus récentes d'abord. */
+export function seancesPC(snap, brouillons, actions) {
+  const B = bloc(snap) || {};
+  const uids = new Set(brouillons.map(b => b.uid)), ids = new Set(brouillons.map(b => b.session_id).filter(x => x != null));
+  const supp = new Set((actions || []).filter(a => a.type === 'delete_strength_session').map(a => a.payload.session_id ?? a.payload.uid));
+  // séances de plus de 3 semaines : historique compact, en lecture seule
+  const vues = new Set((B.sessions || []).map(s => s.id));
+  const anciennes = (B.history || []).filter(s => !vues.has(s.id)).map(s => ({ id: s.id, date: s.date, title: s.title, lecture: true,
+    exercises: (s.x || []).map(([k, sets]) => ({ exercise: k, sets: sets || [] })) }));
+  return [...(B.sessions || []), ...anciennes].filter(s => !ids.has(s.id) && !(s.uid && uids.has(s.uid)) && !supp.has(s.id) && !(s.uid && supp.has(s.uid))).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
+}
+
 export function accueil(snap, brouillons, ctx) {
   const B = bloc(snap);
   if (!B) return '<div class="vide"><p>La saisie muscu n’est pas encore disponible : elle arrivera avec la prochaine mise à jour des données.</p></div>';
@@ -351,19 +364,71 @@ export function accueil(snap, brouillons, ctx) {
       `<div class="mu-typs">${B.typologies.map(t => `<button type="button" class="btn btn-secondaire btn-large" data-act="mu-typ" data-t="${esc(t.title)}">${esc(t.label)}</button>`).join('')}</div>` +
       `<button type="button" class="btn btn-discret" data-act="mu-fermer">Annuler</button>`;
   }
-  const uids = new Set(brouillons.map(b => b.uid)), ids = new Set(brouillons.map(b => b.session_id).filter(x => x != null));
-  const supp = new Set((ctx.actions || []).filter(a => a.type === 'delete_strength_session').map(a => a.payload.session_id ?? a.payload.uid));
-  const pc = (B.sessions || []).filter(s => !ids.has(s.id) && !(s.uid && uids.has(s.uid)) && !supp.has(s.id) && !(s.uid && supp.has(s.uid))).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id));
+  const pc = seancesPC(snap, brouillons, ctx.actions);
   const titre = x => (x.title && x.title !== (x.typ || x.title) ? x.title : libTyp(snap, x.typ || x.title));
   const pv = ctx.prevu;
   const ligne = (act, attr, t, sous, droite) => `<li><button type="button" class="ligne" data-act="${act}" ${attr}><span class="ligne-t"><b>${t}</b><small>${sous}</small></span>${droite || ''}</button></li>`;
   const garde = brouillons.filter(b => etatBrouillon(b, ctx.actions, { enCours: ctx.enCours }));
+  const f = ctx.filtre || {};
+  const typs = sansDoublon(pc.map(s => libTyp(snap, s.title)), x => x);
   return (pv ? `<div class="carte carte-action"><div><span class="texte-doux">Prévu aujourd’hui</span><b>${esc(pv.label)}</b></div><button type="button" class="btn btn-principal" data-act="mu-commencer" data-i="${pv.i}">Commencer</button></div>` : '') +
     `<button type="button" class="btn ${pv ? 'btn-secondaire' : 'btn-principal'} btn-large" data-act="mu-nouveau">+ Nouvelle séance</button>` +
     (garde.length ? '<h2 class="titre-section">Sur ce téléphone</h2><ul class="liste">' + garde.map(b =>
       ligne('mu-ouvrir', `data-u="${esc(b.uid)}"`, `${jl(b.date)} · ${esc(titre(b))}`, nex(b), pastille(etatBrouillon(b, ctx.actions, { enCours: ctx.enCours })))).join('') + '</ul>' : '') +
-    '<h2 class="titre-section">Séances récentes</h2>' +
-    (pc.length ? '<ul class="liste">' + pc.map(s => ligne('mu-editer', `data-id="${s.id}"`, `${jl(s.date)} · ${esc(libTyp(snap, s.title))}`,
-      nex(s) + (s.kind_check && s.kind_check.mismatch ? ` · exercices plutôt ${esc(s.kind_check.label)}` : ''), s.uid && ctx.recents && ctx.recents.has(s.uid) ? pastille('applique') : '')).join('') + '</ul>'
-      : '<div class="vide"><p>Aucune séance muscu ces trois dernières semaines.</p></div>');
+    '<h2 class="titre-section">Séances</h2>' +
+    (pc.length ? (typs.length > 1 ? `<div class="seg mu-filtres" role="group" aria-label="Filtrer par type">${['', ...typs].map(t =>
+      `<button type="button" data-act="mu-filtre" data-f="${esc(t)}" aria-pressed="${(f.typ || '') === t}">${t ? esc(t) : 'Toutes'}</button>`).join('')}</div>` : '') +
+      `<label class="champ mu-q"><input type="search" data-muq placeholder="Filtrer par exercice (ex. squat)" aria-label="Filtrer par exercice" value="${esc(f.q || '')}" autocomplete="off"></label>` +
+      `<div id="mu-histo">${listeHistorique(snap, pc, f, ctx)}</div>`
+      : '<div class="vide"><p>Aucune séance muscu enregistrée.</p></div>');
+}
+
+/** Détail d'une séance ancienne (lecture seule) : un exercice par ligne avec ses séries. */
+export function detailHistorique(snap, s) {
+  return '<ul class="liste">' + (s.exercises || []).map(e => `<li class="ligne"><span class="ligne-t"><b>${esc(libelle(snap, e.exercise))}</b><small>${esc(resume(e.sets)) || 'pas de série de travail'}</small></span></li>`).join('') + '</ul>' +
+    '<p class="texte-doux">Séance de plus de trois semaines : consultable ici, modifiable sur le PC.</p>';
+}
+
+const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+/** En-tête d'une semaine (lundi `l`) vue le jour `auj` : « Cette semaine », « Semaine dernière », « Semaine du 1 déc. ». */
+export function libSemaine(l, auj) {
+  const k = ecart(l, lundi(auj)) / 7;
+  if (k === 0) return 'Cette semaine';
+  if (k === 1) return 'Semaine dernière';
+  const d = jour(l), a = jour(auj);
+  return `Semaine du ${d.getDate()} ${MOIS[d.getMonth()]}` + (d.getFullYear() !== a.getFullYear() ? ' ' + d.getFullYear() : '');
+}
+
+export const SEMAINES = 6;
+/** Historique muscu : séances (plus récentes d'abord) filtrées par type (`typ`, libellé) et par exercice (`q`, tous
+ * les mots), regroupées par semaine (lundi) ; `n` semaines au plus. Rend { groupes: [{ lundi, items }], reste, total }. */
+export function historique(snap, sessions, { typ = '', q = '', n = SEMAINES } = {}) {
+  const avecQ = mots(q).length > 0;
+  const ok = (sessions || []).filter(s => (!typ || libTyp(snap, s.title) === typ) &&
+    (!avecQ || (s.exercises || []).some(e => correspond(libelle(snap, e.exercise) + ' ' + e.exercise, q))));
+  const G = [];
+  for (const s of ok) {
+    const l = lundi(s.date);
+    if (!G.length || G[G.length - 1].lundi !== l) G.push({ lundi: l, items: [] });
+    G[G.length - 1].items.push(s);
+  }
+  return { groupes: G.slice(0, n), reste: Math.max(0, G.length - n), total: ok.length };
+}
+
+/** Liste de l'historique (re-rendue seule quand on tape dans le filtre exercice : le clavier reste ouvert). */
+export function listeHistorique(snap, pc, f, ctx) {
+  const auj = ctx.auj || new Date().toISOString().slice(0, 10);
+  const H = historique(snap, pc, { typ: f.typ, q: f.q, n: f.n || SEMAINES });
+  if (!H.total) return `<div class="vide"><p>Aucune séance${f.typ ? ' « ' + esc(f.typ) + ' »' : ''}${mots(f.q).length ? ' avec « ' + esc(f.q) + ' »' : ''}.</p></div>`;
+  const avecQ = mots(f.q).length > 0;
+  const sous = s => {
+    if (avecQ) {
+      const e = (s.exercises || []).filter(x => correspond(libelle(snap, x.exercise) + ' ' + x.exercise, f.q));
+      return e.map(x => esc(libelle(snap, x.exercise)) + (resume(x.sets) ? ' : ' + esc(resume(x.sets)) : '')).join(' · ');
+    }
+    return nex(s) + (s.kind_check && s.kind_check.mismatch ? ` · exercices plutôt ${esc(s.kind_check.label)}` : '');
+  };
+  return H.groupes.map(g => `<h3 class="mu-semaine"><span>${esc(libSemaine(g.lundi, auj))}</span><small>${g.items.length} séance${g.items.length > 1 ? 's' : ''}</small></h3>` +
+    '<ul class="liste">' + g.items.map(s => `<li><button type="button" class="ligne" data-act="${s.lecture ? 'mu-voir' : 'mu-editer'}" data-id="${s.id}"><span class="ligne-t"><b>${jl(s.date)} · ${esc(libTyp(snap, s.title))}</b><small>${sous(s)}</small></span>${s.uid && ctx.recents && ctx.recents.has(s.uid) ? pastille('applique') : ''}</button></li>`).join('') + '</ul>').join('') +
+    (H.reste ? `<button type="button" class="btn btn-secondaire btn-large" data-act="mu-plus">Voir ${Math.min(H.reste, SEMAINES)} semaine${Math.min(H.reste, SEMAINES) > 1 ? 's' : ''} de plus</button>` : '');
 }
