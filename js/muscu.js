@@ -191,6 +191,43 @@ export function ajouterSerie(b, i) {
   e.sets.push(p ? reprise(p) : { reps: null, load_kg: null, ok: false });
 }
 
+// Retraits et déplacements (retour du 14/12/2026, D86) : appliqués tout de suite, annulables par le bandeau. La trace
+// d'annulation garde les objets eux-mêmes (pas leur position) : elle reste juste si l'ordre a bougé entre-temps.
+/** Retire la série `j` de l'exercice `i` (la dernière si `j` est absent) ; rend la trace d'annulation, ou null. */
+export function retirerSerie(b, i, j) {
+  const e = b.ex[i]; if (!e || !e.sets.length) return null;
+  const k = j == null ? e.sets.length - 1 : j;
+  if (k < 0 || k >= e.sets.length) return null;
+  const [x] = e.sets.splice(k, 1);
+  return { quoi: 'serie', e, x, j: k };
+}
+/** Retire l'exercice `i` avec ses séries ; rend la trace d'annulation, ou null. */
+export function retirerExercice(b, i) {
+  if (i < 0 || i >= b.ex.length) return null;
+  const [e] = b.ex.splice(i, 1);
+  return { quoi: 'exercice', e, i };
+}
+/** Remet ce qu'un retrait a enlevé, à sa place d'origine (bornée) ; une série dont l'exercice a disparu revient avec
+ * lui. Rend false si rien n'est à remettre (déjà remis). */
+export function remettre(b, r) {
+  if (!r) return false;
+  if (r.quoi === 'exercice') {
+    if (b.ex.includes(r.e)) return false;
+    b.ex.splice(Math.min(r.i, b.ex.length), 0, r.e); return true;
+  }
+  if (r.e.sets.includes(r.x)) return false;
+  r.e.sets.splice(Math.min(r.j, r.e.sets.length), 0, r.x);
+  if (!b.ex.includes(r.e)) b.ex.push(r.e);
+  return true;
+}
+/** Monte (d = −1) ou descend (d = +1) l'exercice `i` d'un cran ; rend sa nouvelle place, ou null en butée. */
+export function deplacerExercice(b, i, d) {
+  const n = i + d;
+  if (i < 0 || i >= b.ex.length || n < 0 || n >= b.ex.length) return null;
+  [b.ex[i], b.ex[n]] = [b.ex[n], b.ex[i]];
+  return n;
+}
+
 /** Bascule un exercice entre répétitions et durée (exercice libre, isométrique) : l'autre valeur est vidée. */
 export function basculerChrono(b, i, snap) {
   const e = b.ex[i], chrono = !estChrono(e, snap);
@@ -286,15 +323,22 @@ function serie(x, i, j, snap, k, chrono, det) {
   if (extra) h += `<div class="serie-extra">${esc(extra)}</div>`;
   if (det) {
     h += `<div class="serie-det"><label>Série ${j + 1} · réserve (RIR)<select data-mu="rir" data-e="${i}" data-s="${j}"><option value=""${x.rir == null ? ' selected' : ''}>non notée</option>${[0, 1, 2, 3, 4, 5].map(n => `<option value="${n}"${x.rir === n ? ' selected' : ''}>${n} rép.</option>`).join('')}</select></label>` +
-      `<button type="button" class="btn btn-discret danger" data-act="mu-s-x" data-e="${i}" data-s="${j}">Retirer</button></div>`;
+      `<button type="button" class="btn btn-discret danger" data-act="mu-s-x" data-e="${i}" data-s="${j}" aria-label="Retirer la série ${j + 1}">Retirer la série ${j + 1}</button></div>`;
   }
   return h;
 }
 
+/** Détails des séries (réserve et retrait série par série) ouverts : choix explicite, sinon ouverts d'office quand une
+ * réserve est notée. Les refermer ne retire aucune valeur. */
+export const detailsOuverts = e => (e.det != null ? !!e.det : e.sets.some(x => x.rir != null));
+const FLECHE = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d < 0 ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'}"/></svg>`;
+
 function carteExercice(e, i, b, snap, ctx) {
   const d = derniere(snap, e.k, b.date), chrono = estChrono(e, snap);
-  const det = !!e.det || e.sets.some(x => x.rir != null), menu = ctx.menu === i;
-  return `<section class="carte mu-ex" aria-labelledby="mu-ex-${i}"><div class="mu-exh"><h2 id="mu-ex-${i}">${esc(libelle(snap, e.k))}</h2>` +
+  const det = detailsOuverts(e), menu = ctx.menu === i, nom = esc(libelle(snap, e.k)), n = b.ex.length;
+  const fl = (dir, lib, off) => `<button type="button" class="btn-icone mu-ordre" data-act="mu-ex-mv" data-e="${i}" data-d="${dir}" aria-label="${lib} ${nom}"${off ? ' disabled' : ''}>${FLECHE(dir)}</button>`;
+  return `<section class="carte mu-ex" aria-labelledby="mu-ex-${i}"><div class="mu-exh"><h2 id="mu-ex-${i}">${nom}</h2>` +
+    (n > 1 ? fl(-1, 'Monter', i === 0) + fl(1, 'Descendre', i === n - 1) : '') +
     `<button type="button" class="btn-icone" data-act="mu-menu" data-e="${i}" aria-expanded="${menu}" aria-controls="mu-opt-${i}" aria-label="Options de l’exercice">⋯</button></div>` +
     (menu ? `<div class="mu-opt" id="mu-opt-${i}">` +
       (parHaltereCatalogue(snap, e.k) ? '<p class="texte-doux">Charge par haltère (toujours pour cet exercice)</p>' : `<label class="case"><input type="checkbox" data-mu="haltere" data-e="${i}"${parHaltere(e) ? ' checked' : ''}> Charge par haltère</label>`) +
@@ -305,7 +349,8 @@ function carteExercice(e, i, b, snap, ctx) {
     (e.sets.length ? `<div class="mu-col" aria-hidden="true"><span>Faite</span><span>kg</span><span>${chrono ? 'secondes' : 'répétitions'}</span></div>` : '') +
     e.sets.map((x, j) => serie(x, i, j, snap, e.k, chrono, det)).join('') +
     `<div class="mu-exb"><button type="button" class="btn btn-secondaire" data-act="mu-s-add" data-e="${i}">+ Série</button>` +
-    `<button type="button" class="btn btn-discret" data-act="mu-det" data-e="${i}" aria-expanded="${det}">${det ? 'Masquer les détails' : 'Réserve, retrait'}</button></div>` +
+    `<button type="button" class="btn btn-secondaire" data-act="mu-s-moins" data-e="${i}" aria-label="Retirer la dernière série"${e.sets.length ? '' : ' disabled'}>− Série</button>` +
+    `<button type="button" class="btn btn-discret" data-act="mu-det" data-e="${i}" aria-expanded="${det}">${det ? 'Masquer les détails' : 'Retirer une série, RIR'}</button></div>` +
     (e.note && !menu ? `<p class="texte-doux">Note : ${esc(e.note)}</p>` : '') + '</section>';
 }
 

@@ -549,6 +549,11 @@ body.glisse, html:has(body.glisse) { overflow-x: hidden; }
 .mu-ex { padding: var(--e-3) var(--e-2); }
 .mu-exh { display: flex; align-items: center; gap: var(--e-2); padding-left: var(--e-1); }
 .mu-exh h2 { flex: 1; min-width: 0; font-size: var(--t-18); }
+/* monter / descendre l'exercice : deux flèches à portée de pouce, grisées en butée */
+.mu-exh { gap: 2px; }
+.mu-exh h2 { margin-right: var(--e-1); }
+.mu-ordre { background: var(--c-primaire-clair); touch-action: manipulation; }
+.btn-icone:disabled { background: transparent; color: var(--c-bordure-forte); cursor: default; }
 .mu-der { margin: 0 0 var(--e-2); padding-left: var(--e-1); font-size: var(--t-14); color: var(--c-texte-doux); }
 .mu-der span { white-space: nowrap; }
 .mu-opt { display: flex; flex-direction: column; align-items: stretch; gap: var(--e-2); margin: var(--e-2) 0; padding: var(--e-3); border-radius: var(--r-champ); background: var(--c-surface-2); }
@@ -584,6 +589,7 @@ body.glisse, html:has(body.glisse) { overflow-x: hidden; }
 .serie-det select { display: block; width: 100%; min-height: var(--tactile); margin-top: 2px; padding: 0 var(--e-2); border: 1px solid var(--c-bordure-forte); border-radius: var(--r-champ); background: var(--c-surface); color: var(--c-texte-fort); font-size: var(--t-16); }
 .mu-exb { display: flex; flex-wrap: wrap; gap: var(--e-2); margin-top: var(--e-2); }
 .mu-exb .btn-secondaire { flex: 1; }
+.mu-exb .btn-discret { flex-basis: 100%; }
 .mu-aj { margin-top: var(--e-4); }
 .mu-suppr { margin-top: var(--e-4); }
 .mu-act {

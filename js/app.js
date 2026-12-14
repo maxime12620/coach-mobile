@@ -505,7 +505,12 @@ const masquerBandeau = () => { clearTimeout(bandeauTm); $('bandeau').hidden = tr
 async function annulerDeplacement(id) {
   masquerBandeau();
   if (E.al.annuler[id]) { const f = E.al.annuler[id]; delete E.al.annuler[id]; return f(); }
-  if (E.mu.annuler && E.mu.annuler.id === id) { const b = E.mu.annuler.b; E.mu.annuler = null; E.mu.brouillons.unshift(b); await sauverMuscu(); return rendre(); }
+  if (E.mu.annuler && E.mu.annuler.id === id) {
+    const { b, r } = E.mu.annuler; E.mu.annuler = null;
+    if (!E.mu.brouillons.includes(b)) E.mu.brouillons.unshift(b);
+    if (r && MU.remettre(b, r)) retouche(b);
+    await sauverMuscu(); return rendre(true);
+  }
   const a = E.actions.find(x => x.id === id);
   if (a && a.etat === 'a_envoyer') E.actions = E.actions.filter(x => x !== a);
   else if (a || E.historique.some(h => h.id === id)) {
@@ -689,6 +694,13 @@ function majEnvoi(b) {
   entete(); barreOnglets();
 }
 const parUid = u => E.mu.brouillons.find(x => x.uid === u);
+// Retrait d'une série ou d'un exercice : appliqué et gardé sur le téléphone tout de suite, bandeau « … · Annuler » 5 s
+// (la dernière action seulement). Rien ne part au PC avant « Envoyer ».
+function retraitMuscu(b, r, titre, lib) {
+  retouche(b); sauverMuscu(); muRendre();
+  E.mu.annuler = { id: C.uuid(), b, r };
+  bandeau(titre, lib, { lib: 'Annuler', act: 'dep-annuler', id: E.mu.annuler.id });
+}
 function agirMuscu(a, t) {
   const b = brouillon(), i = +t.dataset.e, j = +t.dataset.s, B = MU.bloc(E.snap) || {};
   switch (a) {
@@ -716,7 +728,7 @@ function agirMuscu(a, t) {
     }
     case 'mu-plus': E.mu.filtre.n = (E.mu.filtre.n || MU.SEMAINES) + MU.SEMAINES; return muRendre();
     case 'mu-menu': E.mu.menu = E.mu.menu === i ? null : i; return muRendre();
-    case 'mu-det': if (b) { const e = b.ex[i]; e.det = !(e.det || e.sets.some(x => x.rir != null)); if (!e.det) e.sets.forEach(x => { x.rir = null; }); sauverMuscu(); muRendre(); } return;
+    case 'mu-det': if (b) { const e = b.ex[i]; e.det = !MU.detailsOuverts(e); sauverMuscu(); muRendre(); } return;
     case 'mu-pm': {
       if (!b) return;
       const x = b.ex[i].sets[j], f = t.dataset.f;
@@ -741,8 +753,31 @@ function agirMuscu(a, t) {
     }
     case 'mu-chrono': if (b) { MU.basculerChrono(b, i, E.snap); retouche(b); sauverMuscu(); muRendre(); } return;
     case 'mu-s-add': if (b) { MU.ajouterSerie(b, i); retouche(b); sauverMuscu(); muRendre(); } return;
-    case 'mu-s-x': if (b) { b.ex[i].sets.splice(j, 1); retouche(b); sauverMuscu(); muRendre(); } return;
-    case 'mu-ex-x': if (b) { b.ex.splice(i, 1); E.mu.menu = null; retouche(b); sauverMuscu(); muRendre(); } return;
+    case 'mu-s-x': case 'mu-s-moins': {
+      if (!b) return;
+      const r = MU.retirerSerie(b, i, a === 'mu-s-x' ? j : null); if (!r) return;
+      const v = MU.resume([r.x]);
+      return retraitMuscu(b, r, 'Série retirée', `${MU.libelle(E.snap, r.e.k)} · série ${r.j + 1}${v ? ' (' + v + ')' : ''}`);
+    }
+    case 'mu-ex-x': {
+      if (!b) return;
+      const r = MU.retirerExercice(b, i); if (!r) return;
+      E.mu.menu = null;
+      return retraitMuscu(b, r, 'Exercice retiré', MU.libelle(E.snap, r.e.k));
+    }
+    case 'mu-ex-mv': {
+      if (!b) return;
+      const d = +t.dataset.d, carte = t.closest('.mu-ex'), haut = carte ? carte.getBoundingClientRect().top : null;
+      const n = MU.deplacerExercice(b, i, d); if (n == null) return;
+      if (E.mu.menu === i) E.mu.menu = n; else if (E.mu.menu === n) E.mu.menu = i;
+      retouche(b); sauverMuscu(); muRendre();
+      // la carte déplacée reste sous le pouce, et le focus sur la même flèche (ou l'autre, en butée)
+      const c2 = $('mu-ex-' + n) && $('mu-ex-' + n).closest('.mu-ex');
+      if (c2 && haut != null) scrollBy({ top: c2.getBoundingClientRect().top - haut });
+      const f = c2 && (c2.querySelector(`[data-act="mu-ex-mv"][data-d="${d}"]:not(:disabled)`) || c2.querySelector('[data-act="mu-ex-mv"]:not(:disabled)'));
+      if (f) f.focus({ preventScroll: true });
+      return;
+    }
     case 'mu-env': return demanderEnvoiMuscu(b);
     case 'mu-env-u': { masquerBandeau(); return demanderEnvoiMuscu(parUid(t.dataset.id)); }
     case 'mu-env-tout': { const x = parUid(t.dataset.u); if (!x) return fermerFeuille(); MU.cocherTout(x); return envoyerMuscu(x); }
