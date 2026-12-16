@@ -1,19 +1,19 @@
 {
   "format": 1,
-  "publie": "2026-12-14T23:30:42.435Z",
+  "publie": "2026-12-16T08:45:22.192Z",
   "apk": {
-    "versionCode": 192,
-    "versionName": "1.0.192",
-    "natif": "053def193259cd34",
+    "versionCode": 194,
+    "versionName": "1.0.194",
+    "natif": "197fcd8afb1ba98b",
     "url": "coach.apk",
-    "sha256": "0cd073531740be0d77b92db8b87ffb25511f7eb7379521a282c424f47ccc6913",
-    "taille": 3350176
+    "sha256": "d05ef7e78d3775a9bc16daf0b341bb873720ff85f4d75e607b4cd33d4971a6cd",
+    "taille": 3374729
   },
   "web": {
-    "version": "20261215002837",
-    "natif": "053def193259cd34",
-    "url": "web-20261215002837.zip",
-    "sha256": "e0519193cd32619a9d3c19d791c80e607ae2f1e9ee9985d5e8e65dd8153f7131",
-    "taille": 208164
+    "version": "20261216094315",
+    "natif": "197fcd8afb1ba98b",
+    "url": "web-20261216094315.zip",
+    "sha256": "bb048b7688b50c22eb359667b30244fc48a62cdcf57be91ccab38dd7e4b522e4",
+    "taille": 230057
   }
 }
