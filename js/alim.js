@@ -88,7 +88,7 @@ function recalculer(d) {
 }
 function trouver(N, p) {
   for (const d of N.days) for (const m of REPAS) {
-    const L = d.meals[m] || [], i = L.findIndex(x => (p.uid && x.uid === p.uid) || (p.item_id != null && x.id === p.item_id));
+    const L = d.meals[m] || [], i = L.findIndex(x => (p.uid && (x.uid === p.uid || x.yz === p.uid)) || (p.item_id != null && x.id === p.item_id));
     if (i >= 0) return { d, m, L, i };
   }
   return null;
@@ -160,7 +160,7 @@ export function modeleAlim(snap, actions, T) {
 
 // Une correction d'une saisie encore sur le téléphone la remplace ; un retrait d'un aliment jamais parti l'efface.
 export function fusionner(actions, a) {
-  const p = a.payload, libre = x => x.etat === 'a_envoyer';
+  const p = a.payload, libre = x => x.etat === 'a_envoyer' && !x.depot;  // en cours de dépôt : figée, une correction devient une nouvelle action
   if (a.type === 'water') {
     const i = actions.findIndex(x => libre(x) && x.type === 'water' && x.payload.date === p.date);
     return i < 0 ? { actions: [...actions, a], action: a } : { actions: actions.map((x, j) => (j === i ? { ...x, payload: p, created_at: a.created_at, retenu: a.retenu } : x)), action: { ...actions[i], payload: p } };
@@ -324,13 +324,14 @@ export function vueTendances(N, st) {
   return h;
 }
 
-export function vueAlim(N, st, T) {
+export function vueAlim(N, st, T, { dicter = '', yazio = '' } = {}) {
   if (!N) return '<p class="m">L’alimentation n’est pas encore disponible. Elle apparaîtra à une prochaine mise à jour.</p>';
   if (N.erreur) return `<div class="alerte" role="alert"><b>${esc(N.erreur)}</b></div>`;
   const ph = N.phase || {};
   let h = `<h2>Alimentation<small>${esc(PHASE_LIB[ph.kind] || ph.kind || '')}${ph.assumed ? ' (par défaut)' : ''}</small></h2>`;
   h += `<div class="ong" role="tablist" aria-label="Alimentation">${[['jour', 'Jour'], ['tend', 'Tendances']].map(([k, l]) => `<button type="button" role="tab" data-act="al-ong" data-o="${k}" aria-selected="${st.onglet === k}" tabindex="${st.onglet === k ? 0 : -1}" class="${st.onglet === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
   if (N.attente) h += `<p class="m al-att" role="status">${N.attente} saisie${N.attente > 1 ? 's' : ''} d’alimentation pas encore prise${N.attente > 1 ? 's' : ''} en compte (affichée${N.attente > 1 ? 's' : ''} ici en attendant).</p>`;
+  h += yazio + (st.onglet === 'tend' ? '' : dicter);
   return h + `<div class="al">${st.onglet === 'tend' ? vueTendances(N, st) : vueJour(N, st, T)}</div>`;
 }
 
@@ -376,18 +377,20 @@ const selRepas = st => `<label for="al-meal">Repas</label><select id="al-meal" d
 export function fenSaisie(N, st, T) {
   const quand = titreJour(st.date, T);
   const edit = !!st.cible;
+  const revue = st.revue != null ? '<button type="button" class="btn btn-secondaire" data-act="al-dt-retour">‹ Retour à la liste dictée</button>' : '';
+  const valider = st.revue != null ? 'Valider' : 'Enregistrer';
   const pied = '<div class="act col">' + (edit ? '<button type="button" class="btn btn-danger btn-large" data-act="al-suppr">Retirer du repas</button>' : '') + '</div>';
   if (st.rapide) {
     const champ = (k, lib, mode) => `<div><label for="al-${k}">${lib}</label><input type="text" id="al-${k}" data-al="${k}" inputmode="${mode}" value="${esc(st[k] ?? '')}" autocomplete="off"></div>`;
     return `<h3 id="fen-titre">${edit ? 'Modifier' : 'Saisie rapide'} · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}${edit ? '' : ' · aliment absent de la liste'}</div><div class="fm">` +
       `${champ('nom', 'Nom', 'text')}${champ('kcal', 'Énergie (kcal)', 'decimal')}<div class="ln">${champ('p', 'Protéines (g)', 'decimal')}${champ('g', 'Glucides (g)', 'decimal')}${champ('l', 'Lipides (g)', 'decimal')}</div>${selRepas(st)}` +
-      `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
+      `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>${valider}</button>${revue}${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
   }
   const f = foodDe(N, st.food);
   if (!f) {
     return `<h3 id="fen-titre">Ajouter · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}</div>` +
       `<div class="fm">${champ('al-q', { etiquette: 'Rechercher un aliment', placeholder: 'riz, skyr, banane…', valeur: st.q || '', ouvert: true })}</div>` +
-      `<div class="act col"><button type="button" class="btn btn-secondaire btn-large" data-act="al-rapide">Saisie rapide (nom et kcal)</button></div>`;
+      `<div class="act col"><button type="button" class="btn btn-secondaire btn-large" data-act="al-rapide">Saisie rapide (nom et kcal)</button>${revue}</div>`;
   }
   const u = f.unit === 'ml' ? 'ml' : 'g';
   const unites = [['', u], ...(f.servings || []).map(s => [s.name, `${portionLib(s.name)} · ${nombre(s.amount)} ${u}`])];
@@ -395,7 +398,7 @@ export function fenSaisie(N, st, T) {
     (unites.length > 1 ? `<label>Unité</label><div class="seg al-un" role="group" aria-label="Unité">${unites.map(([k, l]) => `<button type="button" data-act="al-unite" data-u="${esc(k)}" class="${k === (st.unite || '') ? 'on' : ''}" aria-pressed="${k === (st.unite || '')}">${esc(l)}</button>`).join('')}</div>` : '') +
     `<label for="al-qte">Quantité${st.unite ? '' : ` (${u})`}</label><div class="al-qte"><button type="button" class="btn btn-secondaire" data-act="al-pm" data-d="-1" aria-label="Moins">−</button><input type="text" id="al-qte" data-al="qte" inputmode="decimal" value="${esc(st.qte ?? '')}" autocomplete="off"><button type="button" class="mu-pm pl" data-act="al-pm" data-d="1" aria-label="Plus">+</button></div>` +
     `<div class="al-ap" id="al-ap" role="status">${texteApercu(N, st)}</div>${selRepas(st)}` +
-    `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
+    `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>${valider}</button>${revue}${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
 }
 
 /** Pas du « − / + » : 10 g ou 10 ml, une demi-portion. */

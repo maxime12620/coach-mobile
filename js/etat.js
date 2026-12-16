@@ -92,6 +92,19 @@ export function ajouterHistorique(hist, entree, max = 60) {
 
 /** Relance d'une synchro demandée pendant qu'une autre tourne (MOB-04) : au lieu d'être ignorée, la demande est
  * notée et exécutée dès la fin de la synchro en cours. `executer` est la synchro elle-même (async). */
+/** Dépose une action désignée par son id. Figée pendant le dépôt (`depot`) : une correction faite entre-temps ne peut pas
+ * se glisser sous un identifiant déjà parti. `lire()` rend la liste actuelle (elle peut être remplacée entre-temps). */
+export async function deposer(lire, id, envoyer) {
+  const trouver = () => lire().find(x => x.id === id), a = trouver();
+  if (!a || a.etat !== 'a_envoyer') return false;
+  a.depot = true;
+  try {
+    await envoyer(a);
+    const b = trouver(); if (b) { b.etat = 'envoyee'; b.envoye_at = new Date().toISOString(); }
+    return true;
+  } finally { const b = trouver(); if (b) delete b.depot; }
+}
+
 export function planificateur(executer) {
   let enCours = null, relance = false;
   function lancer(arg) {

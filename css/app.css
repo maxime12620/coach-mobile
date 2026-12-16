@@ -829,3 +829,23 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .prop-resume { margin: var(--e-2) 0 0; color: var(--c-primaire); }
 .prop-detail { margin-top: var(--e-3); }
 .prop-detail > summary { display: flex; align-items: center; min-height: var(--tactile); cursor: pointer; color: var(--c-primaire); font-weight: 600; }
+
+/* ---------- dictée d'un repas (D87) ---------- */
+.dt-ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; margin-right: var(--e-2); flex: none; vertical-align: -4px; }
+.dt-ouvrir { width: 100%; margin: var(--e-3) 0 0; }
+.dt-micro { width: 100%; min-height: 56px; margin-top: var(--e-3); }
+.dt-micro.on .dt-ico { animation: dt-pouls 1.2s ease-in-out infinite; }
+@keyframes dt-pouls { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dt-micro.on .dt-ico { animation: none; } }
+.dt-partiel { min-height: 1.4em; margin: var(--e-2) 0 0; color: var(--c-texte-doux); font-style: italic; }
+.dt-g { margin: var(--e-4) 0 var(--e-1); font-family: var(--police-titre); font-size: var(--t-14); color: var(--c-primaire); }
+.dt-liste { list-style: none; margin: 0; padding: 0; }
+.dt-l { display: flex; align-items: stretch; border-bottom: 1px solid var(--c-bordure); }
+.dt-l.dt-ko { border-left: 4px solid var(--c-alerte); padding-left: var(--e-2); }
+.dt-ed { flex: 1; min-width: 0; min-height: var(--tactile-large); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--e-3); align-content: center; text-align: left; background: none; border: 0; padding: var(--e-2) 0; color: var(--c-texte); }
+.dt-ed .n { color: var(--c-texte-fort); font-weight: 700; overflow-wrap: anywhere; }
+.dt-ed .k { grid-column: 2; grid-row: 1; font-weight: 700; }
+.dt-ed .q { grid-column: 1 / -1; font-size: var(--t-14); color: var(--c-texte-doux); }
+.dt-doute { grid-column: 1 / -1; color: var(--c-alerte-texte); }
+.dt-x { flex: none; width: var(--tactile); background: none; border: 0; font-size: 22px; color: var(--c-texte-doux); }
+.dt-reste { margin: 0; color: var(--c-alerte-texte); font-weight: 700; text-align: center; }

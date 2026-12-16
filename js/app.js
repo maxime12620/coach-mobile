@@ -6,6 +6,10 @@ import { construire, semaineCourante, esc, fk, jl, jlong, addD, opDeplacement, o
 import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
 import * as AL from './alim.js';
+import * as DT from './dictee-vue.js';
+import { repasDeLHeure } from './dictee.js';
+import * as VX from './voix.js';
+import * as YZ from './yazio.js';
 import * as PF from './profil.js';
 import * as ET from './etat.js';
 import * as MAJ from './maj.js';
@@ -37,7 +41,9 @@ const E = {
   retours: [],      // retours sur l'appli envoyés depuis ce téléphone (D75) : {id, date, screen, text}
   retourSaisie: { text: '', screen: '' },
   // alimentation (D78) : jour affiché, onglet, « Pourquoi » déplié, fenêtre des tendances, fenêtre de saisie
-  al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {} },
+  al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {}, dict: null },
+  // Yazio (D87) : session du téléphone et aliments pas encore envoyés
+  yz: { natif: false, connecte: false, perdu: false, email: '', file: [], erreur: '', occupe: false },
 };
 
 // ---------- persistance ----------
@@ -108,10 +114,11 @@ async function syncUneFois(manuel) {
   E.occupe = true; entete(); if (E.ecranPlein === 'envois') rendre();
   try {
     // 1. envoi des actions en file
-    for (const a of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
-      const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase);
-      await E.gh.deposerAction(a.id, JSON.stringify(env));
-      a.etat = 'envoyee'; a.envoye_at = new Date().toISOString();
+    for (const { id } of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
+      await ET.deposer(() => E.actions, id, async a => {
+        const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase);
+        await E.gh.deposerAction(a.id, JSON.stringify(env));
+      });
       await sauverActions();
       entete();
     }
@@ -123,8 +130,10 @@ async function syncUneFois(manuel) {
       const snap = await C.dechiffrerJSON(env, E.cfg.phrase);
       E.snap = snap; E.etag = r.etag;
       traiterAcks();
+      if (snap.nutrition && snap.nutrition.yazio_app) await store.ecrire('yz_app', snap.nutrition.yazio_app);
       await store.ecrire('snap', snap);
       await store.ecrire('etag', r.etag);
+      await realignerYazio();
     }
     E.derniere = new Date().toISOString(); E.horsLigne = false;
     await store.ecrire('derniere', E.derniere);
@@ -140,6 +149,7 @@ async function syncUneFois(manuel) {
     modele(); rendre();
     // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
     if (!E.horsLigne) MAJ.apresSynchro(manuel);
+    envoyerYazio();  // aliments restés en attente (hors ligne au moment de la saisie)
     // fenêtre de détail ouverte : la rafraîchir, sauf pendant une saisie
     const saisie = c.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
     if (ouverte && E.ecran === 'detail' && !saisie) {
@@ -406,6 +416,7 @@ function ouvrir(html, garder) {
 }
 function fermer(parHistorique) {
   if (!ouverte) return;
+  couperMicro();
   ouverte = false; fond.classList.remove('on'); document.body.style.overflow = '';
   E.cur = -1; E.pend = null;
   if (!parHistorique && history.state && history.state.fen) history.back();
@@ -817,7 +828,7 @@ const alimN = () => AL.modeleAlim(E.snap, E.actions, alimT());
 function vAlimentation() {
   const N = alimN(), T = alimT();
   if (N && N.days && !N.days.some(d => d.date === E.al.date)) E.al.date = N.days.some(d => d.date === T) ? T : (N.days[N.days.length - 1] || {}).date;
-  return AL.vueAlim(N, E.al, T);
+  return AL.vueAlim(N, E.al, T, { dicter: DT.boutonDicter(!!E.al.dict), yazio: DT.etatYazio(E.yz) });
 }
 function itemAlim(N, cible) {
   for (const d of N.days) for (const m of AL.REPAS) {
@@ -837,11 +848,131 @@ function ouvrirAlim(N, garder) {
 async function ajouterSaisieAlim(type, payload, retenu) {
   const a = { id: C.uuid(), created_at: isoMs(new Date()), type, payload, etat: 'a_envoyer' };
   if (retenu) a.retenu = Date.now() + retenu;
+  const avant = YZ.photo(alimN());
   const r = AL.fusionner(E.actions, a);
   E.actions = r.actions;
-  await sauverActions(); modele(); rendre();
-  if (!retenu) synchroniser();
+  const note = noterYazio(avant);
+  await sauverActions(); await garderYazio(note); modele(); rendre();
+  if (!retenu) partager(note);
   return r;
+}
+
+// ---------- Yazio (D87) : chaque saisie part aussi dans Yazio, sans passer par le PC ----------
+let yazio = null;
+async function preparerYazio() {
+  const n = (window.coachNatif && window.coachNatif.http) ? window.coachNatif : null;
+  if (DEMO || !n || !n.coffre) return;
+  yazio = YZ.creer({ http: n.http, coffre: n.coffre });
+  E.yz.natif = true; E.yz.file = await store.lire('yz_file') || [];
+  Object.assign(E.yz, await yazio.etat());
+}
+// À appeler juste après avoir changé E.actions, sans await entre les deux : un instantané reçu entre la photo « avant » et
+// celle-ci ferait passer ses différences (jour sorti de la fenêtre…) pour des retraits.
+function noterYazio(avant) {
+  if (!yazio || !(E.yz.connecte || E.yz.perdu)) return false;  // sans session ici, le PC s'en charge à sa synchro
+  const d = YZ.ecarts(avant, YZ.photo(alimN()));
+  if (d.length) E.yz.file = YZ.enfiler(E.yz.file, d);
+  return d.length > 0;
+}
+const garderYazio = note => (note ? store.ecrire('yz_file', E.yz.file) : Promise.resolve());
+// Yazio d'abord (6 s au plus), pour que l'action emporte ce que Yazio a reçu ; puis le partage avec le PC.
+async function partager(note) {
+  if (note && E.yz.connecte) await Promise.race([envoyerYazio(), new Promise(r => setTimeout(r, 6000))]);
+  synchroniser();
+}
+const idYazio = p => {
+  if (p.uid) return p.uid;
+  for (const d of (E.snap && E.snap.nutrition && E.snap.nutrition.days) || []) for (const m of AL.REPAS) { const it = (d.meals[m] || []).find(x => x.id === p.item_id); if (it) return it.uid || it.yz; }
+  return null;
+};
+async function realignerYazio() {
+  if (!yazio || !E.yz.file.length) return;
+  const T = alimT(), N = E.snap && E.snap.nutrition; if (!N || !N.days) return;
+  E.yz.file = YZ.realigner(E.yz.file, YZ.photo(AL.modeleAlim(E.snap, [], T)), YZ.photo(alimN()), N);
+  await store.ecrire('yz_file', E.yz.file);
+}
+const ENVOI_YZ = ET.planificateur(async () => {
+  if (!yazio || !E.yz.connecte || !E.yz.file.length) return;
+  E.yz.occupe = true;
+  try {
+    const r = await yazio.vider(() => E.yz.file, async x => {
+      E.actions = YZ.marquer(E.actions, x, idYazio); await sauverActions();
+      E.yz.file = E.yz.file.filter(y => y.v !== x.v); await store.ecrire('yz_file', E.yz.file);
+    });
+    E.yz.erreur = r.erreur ? r.erreur.message : '';
+  } catch (e) { console.error('yazio', e); E.yz.erreur = 'envoi interrompu, nouvel essai plus tard'; }
+  finally { E.yz.occupe = false; Object.assign(E.yz, await yazio.etat()); if (!ouverte) rendre(); }
+});
+const envoyerYazio = () => ENVOI_YZ.lancer().catch(e => console.error('yazio', e));
+async function entrerYazio() {
+  const email = $('yz-mail').value.trim(), mdp = $('yz-mdp').value, res = $('yz-res'), bt = $('vue').querySelector('[data-act="yz-entrer"]');
+  const dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'res-ok' : 'res-ko'); };
+  if (!email || !mdp) return dire('Remplis l’e-mail et le mot de passe Yazio.');
+  bt.disabled = true; dire('Connexion…', true);
+  try { await yazio.connecter(email, mdp, await store.lire('yz_app')); }
+  catch (e) { bt.disabled = false; return dire(e.message || 'Connexion impossible.'); }
+  if (document.activeElement) document.activeElement.blur();
+  Object.assign(E.yz, await yazio.etat(), { erreur: '' });
+  rendre(); bandeau('Yazio connecté', 'tes repas y partent dès la saisie'); envoyerYazio();
+}
+async function sortirYazio() {
+  await yazio.deconnecter(); E.yz.file = []; await store.ecrire('yz_file', []);
+  Object.assign(E.yz, await yazio.etat(), { erreur: '' }); rendre();
+}
+
+// ---------- dictée d'un repas (D87) ----------
+const sauverDictee = () => { const d = E.al.dict; return store.ecrire('dictee', d ? { date: d.date, meal: d.meal, texte: d.texte, lignes: d.lignes } : null); };
+let arretMicro = null;
+function ouvrirDictee(garder) {
+  const N = alimN(); if (!N || N.erreur || !E.al.dict) return;
+  E.al.dlg = null; ouvrir(DT.fenDictee(N, E.al.dict, alimT()), garder); E.ecran = 'dictee';
+}
+const dicteeAffichee = () => ouverte && E.ecran === 'dictee' && E.al.dict && !E.al.dict.lignes;
+async function micro() {
+  const d = E.al.dict; if (!d) return;
+  if (arretMicro) { const f = arretMicro; arretMicro = null; return f(); }
+  d.erreur = ''; d.partiel = '';
+  const maj = () => { if (dicteeAffichee() && E.al.dict === d) ouvrirDictee(true); };
+  const arret = await VX.demarrer({
+    final: t => { if (E.al.dict !== d || d.lignes) return; d.texte = VX.ajouter(d.texte, t); d.partiel = ''; sauverDictee(); maj(); },
+    partiel: t => { d.partiel = t; const p = $('dt-partiel'); if (p && d.ecoute) p.textContent = t || 'Je t’écoute…'; },
+    etat: v => { d.ecoute = v; if (!v) arretMicro = null; maj(); },
+    erreur: m => { d.erreur = m; maj(); },
+  });
+  // fenêtre fermée pendant la demande d'autorisation : le micro ne reste pas ouvert
+  if (!dicteeAffichee() || E.al.dict !== d) arret(); else if (d.ecoute) arretMicro = arret;
+}
+function couperMicro() { if (arretMicro) { const f = arretMicro; arretMicro = null; f(); } }
+async function enregistrerDictee(N) {
+  const d = E.al.dict; if (!d || !d.lignes || DT.aCompleter(N, d.lignes)) return;
+  E.al.dict = null;  // tout de suite : un double appui n'enregistre pas deux fois
+  const S = DT.saisies(N, d.lignes, C.uuid), avant = YZ.photo(N), t0 = Date.now();
+  S.forEach((x, i) => { E.actions = AL.fusionner(E.actions, { id: C.uuid(), created_at: isoMs(new Date(t0 + i)), type: x.type, payload: x.payload, etat: 'a_envoyer' }).actions; });
+  const note = noterYazio(avant);
+  E.al.date = d.lignes.some(x => x.date === d.date) ? d.date : d.lignes[0].date;
+  await sauverActions(); await sauverDictee(); await garderYazio(note);
+  fermer();
+  modele(); rendre();
+  bandeau('Enregistré', `${d.lignes.length} aliment${d.lignes.length > 1 ? 's' : ''}`);
+  partager(note);
+}
+async function agirDictee(a, t, N) {
+  const st = E.al, d = st.dict, i = +t.dataset.i;
+  if (a === 'al-dicter') {
+    if (!d) { const T = alimT(), date = st.date || T; st.dict = { date, meal: date === T ? repasDeLHeure(new Date().getHours()) : 'lunch', texte: '', lignes: null }; rendre(); }
+    return ouvrirDictee();
+  }
+  if (!d) return;
+  switch (a) {
+    case 'al-dt-micro': return micro();
+    case 'al-dt-liste': if (d.ecoute) d.texte = VX.ajouter(d.texte, d.partiel); d.partiel = ''; couperMicro(); d.ecoute = false; d.lignes = DT.lignesDe(N, d, alimT()); await sauverDictee(); return ouvrirDictee();
+    case 'al-dt-texte': d.lignes = null; await sauverDictee(); return ouvrirDictee();
+    case 'al-dt-retour': return ouvrirDictee();
+    case 'al-dt-jeter': st.dict = null; await sauverDictee(); fermer(); return rendre();
+    case 'al-dt-x': d.lignes.splice(i, 1); await sauverDictee(); return ouvrirDictee(true);
+    case 'al-dt-ed': st.dlg = DT.saisieDeLigne(d.lignes[i], i); return ouvrirAlim(N);
+    case 'al-dt-ok': return enregistrerDictee(N);
+  }
 }
 async function libererEau() {
   let n = 0;
@@ -854,6 +985,10 @@ async function eauAlim(date, ml) {
 }
 async function enregistrerAlim(N) {
   const st = E.al.dlg; if (!st) return;
+  if (st.revue != null) {  // correction d'une ligne de la dictée : retour à la liste, rien n'est enregistré
+    const x = DT.ligneDeSaisie(st); if (!E.al.dict || !E.al.dict.lignes || !DT.ligneValide(N, x)) return;
+    E.al.dict.lignes[st.revue] = x; await sauverDictee(); return ouvrirDictee();
+  }
   const p = AL.payloadSaisie(N, st, C.uuid());
   if (!p) return;
   fermer();
@@ -869,18 +1004,21 @@ async function retirerAlim(N) {
   const r = await ajouterSaisieAlim('meal_item', p);
   const cle = C.uuid();
   E.al.annuler[cle] = async () => {
-    const encore = r.action && E.actions.find(y => y.id === r.action.id && y.etat === 'a_envoyer');
+    const encore = r.action && E.actions.find(y => y.id === r.action.id && y.etat === 'a_envoyer' && !y.depot);
+    const avant = YZ.photo(alimN());
     if (r.efface) E.actions.push(r.efface);  // ajout jamais parti, effacé par le retrait : il revient tel quel
     else if (encore) E.actions = E.actions.filter(y => y !== encore);
     else return ajouterSaisieAlim('meal_item', AL.remise(x.it, x.d.date, x.m, C.uuid()));
-    await sauverActions(); modele(); rendre();
-    if (r.efface) synchroniser();
+    const note = noterYazio(avant);
+    await sauverActions(); await garderYazio(note); modele(); rendre();
+    if (r.efface) partager(note); else if (note) envoyerYazio();
   };
   bandeau('Retiré', x.it.name, { id: cle });
 }
 function agirAlim(a, t) {
   const N = alimN(); if (!N || N.erreur) return;
   const st = E.al, dl = st.dlg;
+  if (a === 'al-dicter' || a.startsWith('al-dt-')) return agirDictee(a, t, N);
   switch (a) {
     case 'al-ong': st.onglet = t.dataset.o; return rendre();
     case 'al-j': if (t.dataset.d) { st.date = t.dataset.d; st.pourquoi = false; rendre(); } return;
@@ -897,7 +1035,7 @@ function agirAlim(a, t) {
     }
     case 'al-choix': if (dl) { st.dlg = AL.choixAliment(N, dl, +t.dataset.f); ouvrirAlim(N, true); } return;
     case 'al-rapide': if (dl) { st.dlg = { ...dl, rapide: true, food: null, nom: dl.nom ?? dl.q ?? '' }; ouvrirAlim(N, true); } return;
-    case 'al-liste': if (dl) { st.dlg = { date: dl.date, meal: dl.meal, q: dl.q || '' }; ouvrirAlim(N, true); } return;
+    case 'al-liste': if (dl) { st.dlg = { date: dl.date, meal: dl.meal, q: dl.q || '', ...(dl.revue != null ? { revue: dl.revue, texte: dl.texte, nom: dl.nom, qte: dl.unite ? '' : dl.qte } : {}) }; ouvrirAlim(N, true); } return;
     case 'al-unite': {
       if (!dl) return;
       const ap = AL.apercuSaisie(N, dl), u = t.dataset.u;
@@ -941,6 +1079,8 @@ RC.enregistrer('al-q', {
   choisir: x => {
     const N = alimN(), dl = E.al.dlg; if (!N || !dl) return;
     E.al.dlg = x.creer != null ? { ...dl, rapide: true, food: null, nom: x.creer } : AL.choixAliment(N, dl, x.id);
+    // ligne dictée « 200 g de … » : le poids dit est gardé pour l'aliment choisi
+    if (dl.revue != null && dl.qte && x.creer == null) Object.assign(E.al.dlg, { unite: '', qte: dl.qte });
     ouvrirAlim(N, true);
   },
 });
@@ -989,6 +1129,7 @@ function ecranReglages() {
   if (!E.cfg) return `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}</div>`;
   return '<div class="reglages">' +
     `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
+    DT.sectionYazio(E.yz) +
     sectionRetours() +
     MAJ.sectionReglages() +
     '<section class="reglages-bloc"><h2 class="titre-section">Ce téléphone</h2><p class="texte-doux">Efface les réglages et les saisies gardées sur ce téléphone. Tes données déjà envoyées ne bougent pas.</p>' +
@@ -1039,6 +1180,8 @@ function demanderEffacement() {
 async function effacer() {
   fermerFeuille();
   await store.toutEffacer();
+  if (yazio) await yazio.deconnecter();
+  Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null;
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
   Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], historique: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } }, ecranPlein: null, msg: '', msgErr: false, derniere: null });
@@ -1071,6 +1214,10 @@ async function agir(t) {
   if (a.startsWith('an-')) return agirAnalyse(a, t);
   if (a.startsWith('al-')) return agirAlim(a, t);
   if (a.startsWith('maj-')) return MAJ.agir(a, t);
+  if (a === 'yz-ouvrir') return ouvrirEcranPlein('reglages');
+  if (a === 'yz-entrer') return entrerYazio();
+  if (a === 'yz-sortir') return sortirYazio();
+  if (a === 'yz-envoyer') { E.yz.erreur = ''; const p = envoyerYazio(); rendre(); return p; }
   switch (a) {
     case 'prec': return montrer(E.cur - 1);
     case 'suiv': return montrer(E.cur + 1);
@@ -1144,6 +1291,11 @@ c.addEventListener('pointerdown', e => { const sv = e.target.closest && e.target
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'f-cfg') testerEtEnregistrer(); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
+document.addEventListener('input', e => {  // texte de la dictée : gardé à chaque frappe, sans re-rendu
+  const t = e.target.closest('[data-dt]'), d = E.al.dict; if (!t || !d) return;
+  d.texte = t.value; sauverDictee();
+  const b = c.querySelector('[data-act="al-dt-liste"]'); if (b) b.disabled = !d.texte.trim();
+});
 // filtre exercice de l'historique muscu : seule la liste est reconstruite, le clavier reste ouvert
 document.addEventListener('input', e => {
   const t = e.target.closest('[data-muq]'), box = $('mu-histo'); if (!t || !box) return;
@@ -1283,7 +1435,7 @@ async function demarrer() {
     if (Q.get('reglages') !== '1') await store.ecrire('cfg', { owner: 'demo', repo: 'coach-donnees', token: 'demo', phrase: 'demo' });
   }
   E.cfg = await store.lire('cfg') || null;
-  E.actions = await store.lire('actions') || [];
+  E.actions = (await store.lire('actions') || []).map(({ depot, ...a }) => a);  // dépôt interrompu : à refaire
   E.historique = await store.lire('historique') || [];
   // anciens bandeaux de conflit (avant l'écran « Envois ») : repris comme refus dans l'historique
   const anciens = await store.lire('conflits');
@@ -1297,6 +1449,8 @@ async function demarrer() {
   E.derniere = await store.lire('derniere') || null;
   const mu = await store.lire('muscu');
   if (mu) { E.mu.brouillons = mu.brouillons || []; E.mu.perso = mu.perso || {}; }
+  E.al.dict = await store.lire('dictee') || null;
+  await preparerYazio();
   E.snap = await store.lire('snap') || null;
   E.etag = await store.lire('etag') || null;
   if (E.cfg) E.gh = client(E.cfg);
@@ -1323,7 +1477,7 @@ async function demarrer() {
   addEventListener('coach-reprise', reprise);
   // mises à jour de l'appli Android (sans effet dans la PWA) : jamais pendant une saisie non envoyée
   if (!DEMO) MAJ.demarrer({
-    etatSaisie: () => ({ actions: E.actions, brouillons: E.mu.brouillons, formulaire: feuilleOuverte || ouverte || !!E.retourSaisie.text.trim() }),
+    etatSaisie: () => ({ actions: E.actions, brouillons: E.mu.brouillons, formulaire: feuilleOuverte || ouverte || !!E.al.dict || !!E.retourSaisie.text.trim() }),
     envoyer: () => synchroniser(true),
     voirEnvois: () => { if (E.ecranPlein !== 'envois') ouvrirEcranPlein('envois'); },
     feuille: ouvrirFeuille, fermerFeuille,
