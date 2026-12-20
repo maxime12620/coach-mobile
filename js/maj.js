@@ -70,11 +70,13 @@ export function decider(m, local) {
 
 export const aVerifier = (derniere, maintenant, force, ecart = INTERVALLE_MS) => !!force || !derniere || maintenant - derniere >= ecart;
 
-/** Peut-on mettre à jour maintenant ? Non si une saisie est ouverte, ou si des saisies ne sont pas parties. */
-export function garde({ actions = [], brouillons = [], formulaire = false } = {}) {
+/** Peut-on mettre à jour sans demander ? Non si une fenêtre de saisie est ouverte, si des saisies ne sont pas parties
+ * ou si un retour tapé n'est pas envoyé. Ce qui est gardé sur le téléphone (dictée de repas, brouillons) passe la mise à
+ * jour : la dictée ne bloque pas. Dans tous les cas, « Mettre à jour quand même » reste possible. */
+export function garde({ actions = [], brouillons = [], formulaire = false, retour = false } = {}) {
   const aEnvoyer = actions.filter(a => a.etat === 'a_envoyer').length;
   const nb = brouillons.filter(b => brouillonNonEnvoye(b)).length;
-  return { libre: !formulaire && !aEnvoyer && !nb, formulaire: !!formulaire, aEnvoyer, brouillons: nb };
+  return { libre: !formulaire && !aEnvoyer && !nb && !retour, formulaire: !!formulaire, aEnvoyer, brouillons: nb, retour: !!retour };
 }
 
 /** Message d'erreur en clair, avec quoi faire. */
@@ -204,18 +206,23 @@ export function creer(natif, ctx) {
 
   function demanderEnvoi(g, note) {
     if (g.formulaire) {
-      return feuille('Saisie en cours', '<p>Une saisie est ouverte. Termine-la et envoie-la, ou ferme-la, puis relance la mise à jour.</p>' +
-        '<div class="actions-col"><button type="button" class="btn btn-secondaire btn-large" data-act="maj-plus-tard">Plus tard</button></div>');
+      return feuille('Saisie en cours', '<p>Une fenêtre de saisie est ouverte. Termine-la et envoie-la, ou ferme-la, puis relance la mise à jour.</p>' +
+        '<p class="texte-doux">Si tu mets à jour quand même, ce qui est tapé dans cette fenêtre et pas encore enregistré est perdu.</p>' +
+        '<div class="actions-col"><button type="button" class="btn btn-secondaire btn-large" data-act="maj-quand-meme">Mettre à jour quand même</button>' +
+        '<button type="button" class="btn btn-discret btn-large" data-act="maj-plus-tard">Plus tard</button></div>');
     }
     const l = [];
+    if (g.retour) l.push('<li>un retour sur l’appli tapé mais pas envoyé (Réglages)</li>');
     if (g.aEnvoyer) l.push(`<li>${pl(g.aEnvoyer, 'saisie pas encore envoyée', 'saisies pas encore envoyées')}</li>`);
     if (g.brouillons) l.push(`<li>${pl(g.brouillons, 'séance de muscu pas envoyée', 'séances de muscu pas envoyées')} : ouvre-la et touche « Envoyer »</li>`);
     feuille('Envoyer d’abord ?', (note ? `<p class="res res-ko" role="status">${esc(note)}</p>` : '') +
       `<p>Avant la mise à jour :</p><ul>${l.join('')}</ul>` +
-      '<p class="texte-doux">Si tu mets à jour quand même, rien n’est perdu : tout reste gardé sur ce téléphone et partira ensuite.</p>' +
+      (g.retour ? '<p class="texte-doux">Si tu mets à jour quand même, le retour tapé est perdu ; le reste est gardé sur ce téléphone et partira ensuite.</p>'
+        : '<p class="texte-doux">Si tu mets à jour quand même, rien n’est perdu : tout reste gardé sur ce téléphone et partira ensuite.</p>') +
       '<div class="actions-col">' +
       (g.aEnvoyer ? '<button type="button" class="btn btn-principal btn-large" data-act="maj-envoyer">Envoyer maintenant</button>' : '') +
       (g.brouillons ? '<button type="button" class="btn btn-principal btn-large" data-act="maj-envois">Voir les envois</button>' : '') +
+      (g.retour ? '<button type="button" class="btn btn-principal btn-large" data-act="maj-retour">Voir le retour</button>' : '') +
       '<button type="button" class="btn btn-secondaire btn-large" data-act="maj-quand-meme">Mettre à jour quand même</button>' +
       '<button type="button" class="btn btn-discret btn-large" data-act="maj-plus-tard">Plus tard</button></div>');
   }
@@ -232,7 +239,7 @@ export function creer(natif, ctx) {
     if (!S.offre || occupe()) return;
     fermerFeuille();  // notre propre feuille (« Envoyer d'abord ? ») n'est pas une saisie
     const g = garde(ctx.etatSaisie());
-    if (!g.libre && !(quandMeme && !g.formulaire)) return demanderEnvoi(g);
+    if (!g.libre && !quandMeme) return demanderEnvoi(g);
     S.erreur = null;
     return S.offre.type === 'web' ? appliquerWeb() : installerApk();
   }
@@ -293,6 +300,7 @@ export function creer(natif, ctx) {
       case 'maj-quand-meme': return appliquer(true);
       case 'maj-envoyer': return envoyerPuisAppliquer(t);
       case 'maj-envois': fermerFeuille(); return ctx.voirEnvois();
+      case 'maj-retour': fermerFeuille(); return ctx.voirReglages && ctx.voirReglages();
       case 'maj-plus-tard': return fermerFeuille();
       case 'maj-autoriser':
         fermerFeuille(); S.attenteAutorisation = true;

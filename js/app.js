@@ -1646,9 +1646,10 @@ async function demarrer() {
   addEventListener('coach-reprise', reprise);
   // mises à jour de l'appli Android (sans effet dans la PWA) : jamais pendant une saisie non envoyée
   if (!DEMO) MAJ.demarrer({
-    etatSaisie: () => ({ actions: E.actions, brouillons: E.mu.brouillons, formulaire: feuilleOuverte || ouverte || !!E.al.dict || !!E.retourSaisie.text.trim() }),
+    etatSaisie: () => ({ actions: E.actions, brouillons: E.mu.brouillons, formulaire: feuilleOuverte || ouverte, retour: !!E.retourSaisie.text.trim() }),
     envoyer: () => synchroniser(true),
     voirEnvois: () => { if (E.ecranPlein !== 'envois') ouvrirEcranPlein('envois'); },
+    voirReglages: () => { if (E.ecranPlein !== 'reglages') ouvrirEcranPlein('reglages'); },
     feuille: ouvrirFeuille, fermerFeuille,
     rafraichirReglages: () => { if (E.ecranPlein === 'reglages') rendre(); },
   });
