@@ -6,7 +6,7 @@
 //   l'appareil qui envoie en premier, et un renvoi après une coupure est sans effet.
 // Règles de l'API constatées le 16/12/2026 : POST 409 si l'id existe (on supprime puis on ajoute), DELETE toujours accepté.
 // Logique sans DOM ni accès direct au réseau : testée dans tests/yazio.test.mjs.
-import { REPAS } from './alim.js';
+import { REPAS, aliment } from './alim.js';
 
 const BASE = 'https://yzapi.yazio.com/v19';
 const HEURES = { breakfast: '08:00:00', lunch: '12:30:00', snack: '16:30:00', dinner: '20:00:00' };
@@ -25,7 +25,7 @@ function element(N, d, meal, it) {
   const id = it.uid || it.yz;
   if (!id || !UUID.test(id)) return null;
   const base = { id, date: `${d.date} ${HEURES[meal]}`, daytime: meal };
-  const f = it.food_id != null ? (N.foods || []).find(x => x.id === it.food_id) : null;
+  const f = it.food_id != null ? aliment(N, it.food_id) : null;
   if (f && f.yz && it.amount) {
     const s = it.serving_name && it.serving_qty ? it.serving_name : null;
     return { genre: 'products', el: { ...base, product_id: f.yz, amount: Math.round(it.amount * 100) / 100, serving: s, serving_quantity: s ? it.serving_qty : null } };
@@ -75,6 +75,33 @@ export function marquer(actions, e, idDe) {
   return actions.map(a => (a.type === 'meal_item' && a.etat === 'a_envoyer' && !a.depot && a.payload.op !== 'delete' && idDe(a.payload) === e.id ? { ...a, payload: { ...a.payload, yz: { genre: e.genre, el: e.el } } } : a));
 }
 
+// ---------- base de produits Yazio (D88) ----------
+const NUT100 = [['kcal', 'energy.energy'], ['protein_g', 'nutrient.protein'], ['carb_g', 'nutrient.carb'], ['fat_g', 'nutrient.fat'], ['fiber_g', 'nutrient.dietaryfiber']];
+const nb = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const MAX_KCAL_PAR_G = 9.5;  // au-delà, valeur déjà donnée pour 100 (garde-fou repris de yazio_parse.py)
+function pour100(nut) {
+  const n = nut && typeof nut === 'object' ? nut : {}, e = nb(n['energy.energy']), k = e != null && e > MAX_KCAL_PAR_G ? 1 : 100;
+  return Object.fromEntries(NUT100.map(([c, y]) => { const v = nb(n[y]); return [c, v == null ? null : Math.round(v * k * 100) / 100]; }));
+}
+// mêmes bornes que le PC (alimentation_mobile._yazio_food) : un produit qu'il refuserait n'est pas proposé
+const recevable = (nom, v) => !!String(nom || '').trim() && v.kcal != null && Object.values(v).every(x => x == null || (x >= 0 && x <= 1000));
+const texte = (s, n) => String(s).trim().slice(0, n);
+/** Résultats d'une recherche Yazio → lignes affichables (valeurs pour 100 g ou 100 ml) ; produits sans énergie écartés. */
+export function resultats(brut) {
+  return (Array.isArray(brut) ? brut : []).filter(x => x && UUID.test(x.product_id || '') && recevable(x.name, pour100(x.nutrients))).map(x => ({
+    yz: x.product_id, name: texte(x.name, 300), producer: x.producer ? texte(x.producer, 200) : null, unit: x.base_unit === 'ml' ? 'ml' : 'g', kcal: pour100(x.nutrients).kcal,
+  })).slice(0, 30);
+}
+/** Fiche produit Yazio → aliment de l'appli (même forme que le catalogue de l'instantané), id « yz:<produit> ». */
+export function alimentDeProduit(brut, pid) {
+  if (!brut || typeof brut !== 'object' || !UUID.test(pid || '')) return null;
+  const v = pour100(brut.nutrients);
+  if (!recevable(brut.name, v)) return null;
+  const servings = (Array.isArray(brut.servings) ? brut.servings : []).filter(s => s && s.serving && nb(s.amount) > 0 && nb(s.amount) <= 10000)
+    .slice(0, 30).map(s => ({ name: String(s.serving).slice(0, 80), amount: s.amount }));
+  return { id: 'yz:' + pid, yz: pid, name: texte(brut.name, 300), producer: brut.producer && String(brut.producer).trim() ? texte(brut.producer, 200) : null, unit: brut.base_unit === 'ml' ? 'ml' : 'g', ...v, servings, uses: 0, last: null };
+}
+
 // ---------- client ----------
 /** http : coachNatif.http ; coffre : coachNatif.coffre ; maintenant : horloge (ms). */
 export function creer({ http, coffre, maintenant = () => Date.now() }) {
@@ -103,14 +130,26 @@ export function creer({ http, coffre, maintenant = () => Date.now() }) {
   }
   const appel2 = j => jeton(j.app, { grant_type: 'refresh_token', refresh_token: j.refresh });
 
-  async function requete(method, corps, encore = true) {
+  async function brut(method, chemin, corps, encore = true) {
     let j = await lire();
     if (!j || j.perdu) throw new ErreurYazio('session', 'Yazio demande de se reconnecter');
     if (maintenant() > j.expire - 300e3) { await renouveler(); j = await lire(); }
-    const r = await appel({ url: BASE + '/user/consumed-items', method, headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + j.access }, data: JSON.stringify(corps) });
-    if (r.status === 401 && encore) { await renouveler(); return requete(method, corps, false); }
+    const r = await appel({ url: BASE + chemin, method, headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + j.access }, ...(corps === undefined ? {} : { data: JSON.stringify(corps) }) });
+    if (r.status === 401 && encore) { await renouveler(); return brut(method, chemin, corps, false); }
     if (r.status >= 500 || r.status === 429) throw new ErreurYazio('reseau', `Yazio indisponible (${r.status}) : nouvel essai plus tard`);
-    return r.status;
+    return r;
+  }
+  const requete = async (method, corps) => (await brut(method, '/user/consumed-items', corps)).status;
+  /** Lecture (GET) : données de la réponse, ou ErreurYazio. */
+  async function lireApi(chemin) {
+    const r = await brut('GET', chemin);
+    if (r.status < 200 || r.status >= 300) throw new ErreurYazio('refus', `Yazio a refusé la recherche (code ${r.status})`);
+    return r.data;
+  }
+  let sexe = null;  // demandé par la recherche Yazio : celui du compte, lu une fois
+  async function sexeDuCompte() {
+    if (!sexe) { const u = await lireApi('/user'); sexe = u && (u.sex === 'female' || u.sex === 'male') ? u.sex : 'male'; }
+    return sexe;
   }
   const refuse = s => new ErreurYazio('refus', `Yazio a refusé l’envoi (code ${s})`);
   const retirer = async id => { const s = await requete('DELETE', [id]); if (s >= 300 && s !== 404) throw refuse(s); };
@@ -133,7 +172,21 @@ export function creer({ http, coffre, maintenant = () => Date.now() }) {
       }
       await garder(recu(r, a, email));
     },
-    async deconnecter() { await garder(null); },
+    async deconnecter() { sexe = null; await garder(null); },
+    /** Recherche dans toute la base Yazio (D88) : [{yz, name, producer, unit, kcal}] (pour 100 g ou 100 ml). */
+    async chercher(q) {
+      const t = String(q || '').trim().slice(0, 100);
+      if (t.length < 2) return [];
+      const s = await sexeDuCompte();
+      return resultats(await lireApi(`/products/search?query=${encodeURIComponent(t)}&sex=${s}&countries=FR&locales=fr_FR`));
+    },
+    /** Fiche complète d'un produit (portions comprises) → aliment de l'appli, ou ErreurYazio. */
+    async produit(pid) {
+      if (!UUID.test(pid || '')) throw new ErreurYazio('refus', 'Produit Yazio inconnu');
+      const a = alimentDeProduit(await lireApi('/products/' + pid), pid);
+      if (!a) throw new ErreurYazio('refus', 'Yazio ne donne pas les calories de ce produit : choisis-en un autre.');
+      return a;
+    },
     /** Envoie la file. `lireFile()` / `retirerDe(entrée)` : la file vit dans l'appli et peut grandir pendant l'envoi.
      * Rend { envoyes, erreur } ; un refus n'empêche pas les suivants, une coupure ou une session perdue arrête tout. */
     async vider(lireFile, retirerDe) {

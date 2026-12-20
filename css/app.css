@@ -830,22 +830,66 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .prop-detail { margin-top: var(--e-3); }
 .prop-detail > summary { display: flex; align-items: center; min-height: var(--tactile); cursor: pointer; color: var(--c-primaire); font-weight: 600; }
 
-/* ---------- dictée d'un repas (D87) ---------- */
+/* ---------- repas dictés (D87, D89) ---------- */
 .dt-ico { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; margin-right: var(--e-2); flex: none; vertical-align: -4px; }
 .dt-ouvrir { width: 100%; margin: var(--e-3) 0 0; }
-.dt-micro { width: 100%; min-height: 56px; margin-top: var(--e-3); }
-.dt-micro.on .dt-ico { animation: dt-pouls 1.2s ease-in-out infinite; }
-@keyframes dt-pouls { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .dt-micro.on .dt-ico { animation: none; } }
-.dt-partiel { min-height: 1.4em; margin: var(--e-2) 0 0; color: var(--c-texte-doux); font-style: italic; }
+.fm textarea.dt-txt { min-height: 5em; max-height: 40vh; field-sizing: content; line-height: 1.45; }
+.dt-ecrit .btn { width: 100%; margin-top: var(--e-2); }
+.al-yz-bloc { margin-top: var(--e-2); }
+.al-yz-note { margin: var(--e-3) 0 0; }
+.al-yz .dt-ed[disabled] { opacity: .6; }
 .dt-g { margin: var(--e-4) 0 var(--e-1); font-family: var(--police-titre); font-size: var(--t-14); color: var(--c-primaire); }
 .dt-liste { list-style: none; margin: 0; padding: 0; }
 .dt-l { display: flex; align-items: stretch; border-bottom: 1px solid var(--c-bordure); }
-.dt-l.dt-ko { border-left: 4px solid var(--c-alerte); padding-left: var(--e-2); }
 .dt-ed { flex: 1; min-width: 0; min-height: var(--tactile-large); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--e-3); align-content: center; text-align: left; background: none; border: 0; padding: var(--e-2) 0; color: var(--c-texte); }
 .dt-ed .n { color: var(--c-texte-fort); font-weight: 700; overflow-wrap: anywhere; }
 .dt-ed .k { grid-column: 2; grid-row: 1; font-weight: 700; }
 .dt-ed .q { grid-column: 1 / -1; font-size: var(--t-14); color: var(--c-texte-doux); }
-.dt-doute { grid-column: 1 / -1; color: var(--c-alerte-texte); }
-.dt-x { flex: none; width: var(--tactile); background: none; border: 0; font-size: 22px; color: var(--c-texte-doux); }
-.dt-reste { margin: 0; color: var(--c-alerte-texte); font-weight: 700; text-align: center; }
+.dt-jour { display: flex; align-items: center; gap: var(--e-3); margin: var(--e-2) 0 0; }
+.dt-jour b { flex: 1; min-width: 0; font: 600 var(--t-16) var(--police-titre); color: var(--c-texte-fort); }
+.dt-tot { color: var(--c-texte-doux); font-size: var(--t-14); white-space: nowrap; }
+.dt-mic { flex: none; width: var(--tactile); height: var(--tactile); display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--c-bordure-forte); border-radius: 999px; background: var(--c-surface); color: var(--c-primaire); }
+.dt-mic .dt-ico { margin: 0; }
+.dt-mic.grand { width: 52px; height: 52px; background: var(--c-primaire); border-color: var(--c-primaire); color: var(--c-sur-primaire); }
+.dt-mic.on, .dt-mic.grand.on { background: var(--c-danger); border-color: var(--c-danger); color: #fff; }
+.dt-mic.on .dt-ico { animation: dt-pouls 1.2s ease-in-out infinite; }
+@keyframes dt-pouls { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .dt-mic.on .dt-ico { animation: none; } }
+.dt-partiel { min-height: 1.4em; margin: var(--e-2) 0 0; color: var(--c-texte-doux); font-style: italic; font-size: var(--t-14); }
+.dt-rep { margin-top: var(--e-3); border: 1px solid var(--c-bordure); border-radius: var(--r-carte); background: var(--c-surface); }
+.fen h4.dt-rh { display: flex; justify-content: space-between; align-items: baseline; gap: var(--e-2); margin: 0; padding: var(--e-3) var(--e-3) var(--e-1); border: 0; font: 700 var(--t-14) var(--police-titre); color: var(--c-primaire); text-transform: uppercase; letter-spacing: .03em; }
+.dt-rh small { margin: 0; font: 700 var(--t-14) var(--police-texte); color: var(--c-texte-fort); text-transform: none; letter-spacing: 0; white-space: nowrap; }
+.dl { padding: var(--e-1) var(--e-2) var(--e-2) var(--e-3); border-top: 1px solid var(--c-bordure); }
+.dl1 { display: flex; align-items: center; gap: var(--e-1); }
+.dl-nom { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--e-1); min-height: var(--tactile); padding: 0; border: 0; background: none; text-align: left; font-weight: 700; color: var(--c-texte-fort); }
+.dl-nom span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-nom i { font-style: normal; font-size: 12px; color: var(--c-texte-doux); }
+.dl-nom.vide { font-weight: 400; color: var(--c-info-texte); }
+.dl-kc { flex: none; min-width: 64px; text-align: right; font-weight: 700; color: var(--c-texte-fort); white-space: nowrap; }
+.dl-menu { flex: none; width: 40px; height: var(--tactile); padding: 0; border: 0; background: none; font-size: 20px; color: var(--c-texte-doux); }
+.dl2 { display: flex; align-items: center; flex-wrap: wrap; gap: var(--e-1) var(--e-2); }
+.dl-pm { width: var(--tactile); height: 40px; padding: 0; border: 1px solid var(--c-bordure-forte); border-radius: var(--r-champ); background: var(--c-surface); font-size: var(--t-22); font-weight: 700; color: var(--c-primaire); }
+.dl-pm.plus { background: var(--c-primaire-clair); border-color: var(--c-primaire-clair); }
+.dl-q { width: 68px; height: 40px; padding: 0 var(--e-1); text-align: center; border: 1px solid var(--c-bordure-forte); border-radius: var(--r-champ); background: var(--c-surface); font: 700 var(--t-16) var(--police-texte); color: var(--c-texte-fort); }
+.dl-q:focus-visible { border-color: var(--c-primaire); box-shadow: 0 0 0 1px var(--c-primaire); outline: none; }
+.dl-un button { min-height: 36px; padding: 0 var(--e-3); border-radius: 999px; font-size: var(--t-14); }
+.dl-eq, .dl-lib { font-size: var(--t-14); color: var(--c-texte-doux); }
+.dl-cherche { margin-top: var(--e-1); }
+.dl-cherche .cb { margin-top: 0; }
+.dl-pop { margin: var(--e-1) 0 var(--e-1) auto; max-width: 260px; padding: var(--e-1) 0; border-radius: var(--r-carte); background: var(--c-surface); box-shadow: var(--ombre-haute); }
+.dl-pop button { display: block; width: 100%; min-height: var(--tactile); padding: 0 var(--e-4); border: 0; background: none; text-align: left; color: var(--c-texte-fort); }
+.dl-pop button:hover { background: var(--c-primaire-clair); }
+.dl-pop button.r { color: var(--c-danger); }
+.dl-pt { margin: 0; padding: var(--e-1) var(--e-4); font-size: var(--t-12); color: var(--c-texte-doux); }
+.dt-fant { display: flex; align-items: center; gap: var(--e-2); padding: var(--e-2) var(--e-2) var(--e-2) var(--e-3); border-top: 1px dashed var(--c-bordure-forte); }
+.dt-aj { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--e-3); min-height: var(--tactile); padding: 0 var(--e-3); border: 1px dashed var(--c-bordure-forte); border-radius: var(--r-champ); background: var(--c-surface-2); text-align: left; color: var(--c-texte-doux); }
+.dt-plus { font-size: var(--t-22); font-weight: 700; line-height: 1; color: var(--c-primaire); }
+.dt-inc { margin: var(--e-3) 0 0; font-size: var(--t-14); color: var(--c-texte-doux); }
+.dt-inc button { min-height: 32px; padding: 0 var(--e-1); border: 0; background: none; color: var(--c-info-texte); text-decoration: underline; }
+.dt-texte { margin-top: var(--e-3); }
+.dt-texte summary { display: flex; align-items: center; min-height: var(--tactile); cursor: pointer; font-size: var(--t-14); color: var(--c-texte-doux); }
+.dt-texte p { margin: 0; padding: var(--e-3); border-radius: var(--r-champ); background: var(--c-surface-2); font-size: var(--t-14); overflow-wrap: anywhere; }
+.dt-pied { position: sticky; bottom: calc(-1 * var(--e-6));  /* le collage se fait au bord intérieur de .fen (marge basse) */  z-index: 2; display: flex; flex-direction: column; gap: var(--e-2); margin: var(--e-3) calc(-1 * var(--e-4)) calc(-1 * var(--e-6)); padding: var(--e-2) var(--e-4) var(--e-3); background: var(--c-surface); border-top: 1px solid var(--c-bordure); }
+.dt-total { display: flex; justify-content: space-between; font-size: var(--t-14); color: var(--c-texte-doux); }
+.dt-total b { color: var(--c-texte-fort); }
+.dt-total .dt-reste { color: var(--c-info-texte); font-weight: 700; }

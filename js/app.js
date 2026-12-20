@@ -7,7 +7,7 @@ import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
 import * as AL from './alim.js';
 import * as DT from './dictee-vue.js';
-import { repasDeLHeure } from './dictee.js';
+import { repasDeLHeure, heureDe } from './dictee.js';
 import * as VX from './voix.js';
 import * as YZ from './yazio.js';
 import * as PF from './profil.js';
@@ -44,6 +44,7 @@ const E = {
   al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {}, dict: null },
   // Yazio (D87) : session du téléphone et aliments pas encore envoyés
   yz: { natif: false, connecte: false, perdu: false, email: '', file: [], erreur: '', occupe: false },
+  yzAl: [],  // produits Yazio choisis sur ce téléphone, en attendant le catalogue de l'instantané (D88)
 };
 
 // ---------- persistance ----------
@@ -134,6 +135,7 @@ async function syncUneFois(manuel) {
       await store.ecrire('snap', snap);
       await store.ecrire('etag', r.etag);
       await realignerYazio();
+      await elaguerYzAl();
     }
     E.derniere = new Date().toISOString(); E.horsLigne = false;
     await store.ecrire('derniere', E.derniere);
@@ -824,7 +826,15 @@ function saisieMuscu(t, change) {
 
 // ---------- alimentation (D78) ----------
 const alimT = () => (E.M && E.M.T) || aujourdhui();
-const alimN = () => AL.modeleAlim(E.snap, E.actions, alimT());
+const alimN = () => AL.modeleAlim(E.snap, E.actions, alimT(), E.yzAl);
+// Produits Yazio choisis ici : oubliés dès que l'instantané les connaît (les saisies en attente les y retrouvent).
+function elaguerYzAl() {
+  const F = (E.snap && E.snap.nutrition && E.snap.nutrition.foods) || [], connus = new Set(F.map(f => f.yz).filter(Boolean));
+  const garde = E.yzAl.filter(f => !connus.has(f.yz));
+  if (garde.length === E.yzAl.length) return Promise.resolve();
+  E.yzAl = garde; return store.ecrire('yz_aliments', garde);
+}
+const modeYazio = () => (!yazio ? 'absent' : E.yz.connecte ? 'ok' : 'hors');
 function vAlimentation() {
   const N = alimN(), T = alimT();
   if (N && N.days && !N.days.some(d => d.date === E.al.date)) E.al.date = N.days.some(d => d.date === T) ? T : (N.days[N.days.length - 1] || {}).date;
@@ -838,7 +848,7 @@ function itemAlim(N, cible) {
   return null;
 }
 function ouvrirAlim(N, garder) {
-  ouvrir(AL.fenSaisie(N, E.al.dlg, alimT()), garder);
+  ouvrir(AL.fenSaisie(N, E.al.dlg, alimT(), modeYazio()), garder);
   E.ecran = 'alim';
   if (!garder && !E.al.dlg.cible && !E.al.dlg.food && !E.al.dlg.rapide) { const q = $('cb-al-q'); if (q) q.focus(); }
 }
@@ -888,7 +898,7 @@ const idYazio = p => {
 async function realignerYazio() {
   if (!yazio || !E.yz.file.length) return;
   const T = alimT(), N = E.snap && E.snap.nutrition; if (!N || !N.days) return;
-  E.yz.file = YZ.realigner(E.yz.file, YZ.photo(AL.modeleAlim(E.snap, [], T)), YZ.photo(alimN()), N);
+  E.yz.file = YZ.realigner(E.yz.file, YZ.photo(AL.modeleAlim(E.snap, [], T, E.yzAl)), YZ.photo(alimN()), N);
   await store.ecrire('yz_file', E.yz.file);
 }
 const ENVOI_YZ = ET.planificateur(async () => {
@@ -920,31 +930,89 @@ async function sortirYazio() {
   Object.assign(E.yz, await yazio.etat(), { erreur: '' }); rendre();
 }
 
-// ---------- dictée d'un repas (D87) ----------
-const sauverDictee = () => { const d = E.al.dict; return store.ecrire('dictee', d ? { date: d.date, meal: d.meal, texte: d.texte, lignes: d.lignes } : null); };
+// ---------- repas dictés (D87, D89) ----------
+const sauverDictee = () => {
+  const d = E.al.dict;
+  return store.ecrire('dictee', d ? { date: d.date, meal: d.meal, texte: d.texte, lignes: d.lignes.map(({ q, yz, ...x }) => x), incompris: d.incompris, session: d.session, n: d.n, ecrit: d.ecrit || '' } : null);
+};
 let arretMicro = null;
-function ouvrirDictee(garder) {
-  const N = alimN(); if (!N || N.erreur || !E.al.dict) return;
-  E.al.dlg = null; ouvrir(DT.fenDictee(N, E.al.dict, alimT()), garder); E.ecran = 'dictee';
+// dictée gardée par une version précédente : remise au format d'une seule liste à la première ouverture
+function dictee(N) { if (E.al.dict && !Array.isArray(E.al.dict.incompris)) E.al.dict = DT.migrer(N, E.al.dict, alimT()); return E.al.dict; }
+const dicteeAffichee = () => ouverte && E.ecran === 'dictee' && !!E.al.dict;
+const selecteurDe = a => {
+  if (a.id) return '#' + CSS.escape(a.id);
+  const v = k => a.dataset[k] != null ? `[data-${k}="${CSS.escape(a.dataset[k])}"]` : '';
+  if (a.dataset.dtq) return v('dtq');
+  return a.dataset.act ? `[data-act="${a.dataset.act}"]` + ['k', 'd', 'u', 'm', 'date', 'p', 'i'].map(v).join('') : null;
+};
+/** Redessine la fenêtre ; le bouton touché (ou le champ de recherche ouvert) garde le focus. */
+function ouvrirDictee(garder, focus) {
+  const N = alimN(); if (!N || N.erreur || !dictee(N)) return;
+  const a = document.activeElement, sel = !focus && garder && a && c.contains(a) ? selecteurDe(a) : null;
+  E.al.dlg = null; ouvrir(DT.fenDictee(N, E.al.dict, alimT(), { yazio: modeYazio() }), garder); E.ecran = 'dictee';
+  const cible = focus ? c.querySelector(focus) : sel ? c.querySelector(sel) : null;
+  if (cible) cible.focus({ preventScroll: !focus });
+  if (focus && cible) cible.scrollIntoView({ block: 'center' });  // au-dessus du pied collant
 }
-const dicteeAffichee = () => ouverte && E.ecran === 'dictee' && E.al.dict && !E.al.dict.lignes;
-async function micro() {
-  const d = E.al.dict; if (!d) return;
-  if (arretMicro) { const f = arretMicro; arretMicro = null; return f(); }
-  d.erreur = ''; d.partiel = '';
-  const maj = () => { if (dicteeAffichee() && E.al.dict === d) ouvrirDictee(true); };
+const ouvrirRecherche = () => ouvrirDictee(true, '#cb-dt-q');
+// Texte reçu du micro pendant qu'un champ est en cours de frappe (quantité, kcal, recherche) : seuls la ligne d'écoute
+// et les totaux changent ; la liste est redessinée quand le champ est quitté (le clavier ne saute pas).
+const enFrappe = () => { const a = document.activeElement; return !!(a && c.contains(a) && a.matches('[data-dtq],[data-dtk],#cb-dt-q,#dt-txt')); };
+let redessinDu = false;
+// totaux et pied réécrits seulement s'ils changent : un appui sur « Enregistrer » n'est jamais perdu
+function majTotaux(N, d) { for (const [id, h] of DT.totaux(N, d)) { const z = $(id); if (z && z.dataset.h !== h) { z.innerHTML = h; z.dataset.h = h; } } }
+function majDictee() {
+  const d = E.al.dict, N = alimN(); if (!d || !N || N.erreur) return;
+  if (!enFrappe()) { redessinDu = false; return ouvrirDictee(true); }
+  redessinDu = true;
+  const p = $('dt-partiel'); if (p) p.textContent = d.ecoute ? d.partiel || DT.ecouteTxt(d) : '';
+  majTotaux(N, d);
+}
+document.addEventListener('focusout', () => {
+  if (!redessinDu) return;
+  // un peu plus tard : un appui sur un bouton (Enregistrer…) qui a fait perdre le focus passe d'abord
+  setTimeout(() => { if (redessinDu && !enFrappe() && dicteeAffichee()) { redessinDu = false; ouvrirDictee(true); } }, 300);
+});
+// repas par défaut d'une dictée du jour : celui de l'heure où l'on parle (la fenêtre peut rester ouverte longtemps)
+function repasParDefaut(d) { if (d.date === alimT()) d.meal = repasDeLHeure(heureDe(new Date())); }
+async function micro(cible, date) {
+  const d = E.al.dict, N0 = alimN(); if (!d || !N0 || N0.erreur) return;
+  if (arretMicro) { const f = arretMicro; arretMicro = null; return f(); }  // un micro allumé : le toucher l'arrête
+  d.erreur = ''; d.ouverte = null; d.menu = null;
+  // morceau entendu juste avant l'arrêt et pas encore confirmé : gardé dans sa dictée, jamais perdu
+  if (d.partiel && d.session) DT.entendu(N0, d, d.session, d.partiel, alimT());
+  d.partiel = '';
+  if (cible === 'jour') repasParDefaut(d);
+  const s = DT.debut(d, cible, date || d.date);
+  await sauverDictee();
+  let prov = '';  // dernier morceau gardé sans confirmation à l'arrêt : remplacé si sa version définitive arrive
+  const vivant = () => E.al.dict === d && d.session === s;
+  const maj = () => { if (dicteeAffichee() && E.al.dict === d) majDictee(); };
+  const prendre = (t, p) => { const N = alimN(); if (!N || N.erreur) return; DT.entendu(N, d, s, t, alimT(), p); sauverDictee(); };
   const arret = await VX.demarrer({
-    final: t => { if (E.al.dict !== d || d.lignes) return; d.texte = VX.ajouter(d.texte, t); d.partiel = ''; sauverDictee(); maj(); },
-    partiel: t => { d.partiel = t; const p = $('dt-partiel'); if (p && d.ecoute) p.textContent = t || 'Je t’écoute…'; },
-    etat: v => { d.ecoute = v; if (!v) arretMicro = null; maj(); },
-    erreur: m => { d.erreur = m; maj(); },
+    final: t => { if (!vivant()) return; prendre(t, prov); prov = ''; d.partiel = ''; maj(); },
+    partiel: t => { if (!vivant()) return; d.partiel = t; const p = $('dt-partiel'); if (p && d.ecoute) p.textContent = t || DT.ecouteTxt(d); },
+    etat: v => {
+      if (E.al.dict !== d || d.session !== s) return;  // arrêt tardif d'une écoute précédente : rien à changer
+      d.ecoute = v;
+      if (!v) {
+        arretMicro = null;
+        setTimeout(() => {  // pas de texte définitif après l'arrêt : le dernier texte entendu est gardé
+          if (d.ecoute || !d.partiel || !vivant()) return;
+          prov = d.partiel; d.partiel = ''; prendre(prov, ''); maj();
+        }, 2500);
+      }
+      maj();
+    },
+    erreur: m => { if (E.al.dict === d) { d.erreur = m; maj(); } },
   });
   // fenêtre fermée pendant la demande d'autorisation : le micro ne reste pas ouvert
-  if (!dicteeAffichee() || E.al.dict !== d) arret(); else if (d.ecoute) arretMicro = arret;
+  if (!dicteeAffichee() || !vivant()) arret(); else if (d.ecoute) arretMicro = arret;
 }
 function couperMicro() { if (arretMicro) { const f = arretMicro; arretMicro = null; f(); } }
 async function enregistrerDictee(N) {
-  const d = E.al.dict; if (!d || !d.lignes || DT.aCompleter(N, d.lignes)) return;
+  const d = E.al.dict; if (!d || !d.lignes.length || DT.aCompleter(N, d.lignes)) return;
+  couperMicro();
   E.al.dict = null;  // tout de suite : un double appui n'enregistre pas deux fois
   const S = DT.saisies(N, d.lignes, C.uuid), avant = YZ.photo(N), t0 = Date.now();
   S.forEach((x, i) => { E.actions = AL.fusionner(E.actions, { id: C.uuid(), created_at: isoMs(new Date(t0 + i)), type: x.type, payload: x.payload, etat: 'a_envoyer' }).actions; });
@@ -953,27 +1021,72 @@ async function enregistrerDictee(N) {
   await sauverActions(); await sauverDictee(); await garderYazio(note);
   fermer();
   modele(); rendre();
-  bandeau('Enregistré', `${d.lignes.length} aliment${d.lignes.length > 1 ? 's' : ''}`);
+  bandeau('Enregistré', `${S.length} aliment${S.length > 1 ? 's' : ''}`);
   partager(note);
 }
+// Frappe d'une quantité ou des kcal d'une ligne : valeurs et totaux tenus à jour sans re-rendu (le clavier reste ouvert).
+function saisieDictee(t) {
+  const d = E.al.dict, N = alimN(); if (!d || !N || N.erreur) return;
+  const x = DT.ligneDe(d, t.dataset.dtq || t.dataset.dtk); if (!x) return;
+  if (t.dataset.dtq) x.qte = t.value; else x.kcal = t.value;
+  x.touche = true; sauverDictee();
+  const k = $('dk-' + x.k); if (k) { const v = DT.kcalLigne(N, x); k.textContent = v != null ? `${AL.kc(v)} kcal` : ''; }
+  const e = $('de-' + x.k); if (e) e.textContent = DT.equivalent(N, x);
+  const l = t.closest('.dl'); if (l) l.classList.toggle('dl-ko', !DT.ligneValide(N, x));
+  majTotaux(N, d);
+}
 async function agirDictee(a, t, N) {
-  const st = E.al, d = st.dict, i = +t.dataset.i;
+  const st = E.al;
   if (a === 'al-dicter') {
-    if (!d) { const T = alimT(), date = st.date || T; st.dict = { date, meal: date === T ? repasDeLHeure(new Date().getHours()) : 'lunch', texte: '', lignes: null }; rendre(); }
+    if (!dictee(N)) { const T = alimT(), date = st.date || T; st.dict = DT.nouvelleDictee(date, 'lunch'); repasParDefaut(st.dict); await sauverDictee(); rendre(); }
     return ouvrirDictee();
   }
-  if (!d) return;
+  const d = dictee(N); if (!d) return;
+  const k = t.dataset.k, x = k ? DT.ligneDe(d, k) : null;
+  if (k && !x) return ouvrirDictee(true);
   switch (a) {
-    case 'al-dt-micro': return micro();
-    case 'al-dt-liste': if (d.ecoute) d.texte = VX.ajouter(d.texte, d.partiel); d.partiel = ''; couperMicro(); d.ecoute = false; d.lignes = DT.lignesDe(N, d, alimT()); await sauverDictee(); return ouvrirDictee();
-    case 'al-dt-texte': d.lignes = null; await sauverDictee(); return ouvrirDictee();
-    case 'al-dt-retour': return ouvrirDictee();
-    case 'al-dt-jeter': st.dict = null; await sauverDictee(); fermer(); return rendre();
-    case 'al-dt-x': d.lignes.splice(i, 1); await sauverDictee(); return ouvrirDictee(true);
-    case 'al-dt-ed': st.dlg = DT.saisieDeLigne(d.lignes[i], i); return ouvrirAlim(N);
+    case 'al-dt-micro': return micro(t.dataset.m || 'jour', t.dataset.date || d.date);
+    case 'al-dt-ecrit': {
+      const txt = (d.ecrit || '').trim(); if (!txt) return;
+      repasParDefaut(d); DT.ecrit(N, d, txt, 'jour', alimT()); d.ecrit = '';
+      await sauverDictee(); return ouvrirDictee(true, '#dt-txt');
+    }
+    case 'al-dt-nom':
+      d.menu = null; d.ouverte = d.ouverte === k ? null : k;
+      delete x.yz; x.q = x.food != null || x.rapide ? '' : x.texte || '';
+      return d.ouverte ? ouvrirRecherche() : ouvrirDictee(true);
+    case 'al-dt-menu': d.ouverte = null; d.menu = d.menu === k ? null : k; return ouvrirDictee(true);
+    case 'al-dt-pm': x.qte = DT.pas(x, +t.dataset.d); x.touche = true; await sauverDictee(); return ouvrirDictee(true);
+    case 'al-dt-un': DT.unite(N, x, t.dataset.u); await sauverDictee(); return ouvrirDictee(true);
+    case 'al-dt-dep':
+      DT.deplacer(d, k, t.dataset.m); d.menu = null; await sauverDictee(); ouvrirDictee(true, `.dl[data-k="${k}"] .dl-nom`);
+      return bandeau('Déplacé', `${AL.REPAS_LIB[t.dataset.m]}`);
+    case 'al-dt-x': {
+      const nom = (AL.aliment(N, x.food) || {}).name || x.nom || x.texte || 'Aliment';
+      const remettre = DT.retirer(d, k); d.menu = null; if (d.ouverte === k) d.ouverte = null;
+      await sauverDictee(); ouvrirDictee(true);
+      const id = C.uuid();
+      E.al.annuler[id] = async () => { if (E.al.dict !== d) return; remettre(); await sauverDictee(); if (dicteeAffichee()) ouvrirDictee(true); };
+      return bandeau('Retiré', nom, { lib: 'Annuler', act: 'dep-annuler', id });
+    }
+    case 'al-dt-aj': { const y = DT.ajouterLigne(d, t.dataset.m, t.dataset.date || d.date); y.q = ''; d.ouverte = y.k; d.menu = null; await sauverDictee(); return ouvrirRecherche(); }
+    case 'al-dt-inc': { const y = DT.depuisIncompris(d, +t.dataset.i); if (!y) return; y.q = y.texte; d.ouverte = y.k; d.menu = null; await sauverDictee(); return ouvrirRecherche(); }
+    case 'al-dt-yz': return chercherYz(x, vivantDt(d, x), redessinerDt(d, x));
+    case 'al-dt-yz-pick': return choisirYz(x, t.dataset.p, vivantDt(d, x), redessinerDt(d, x), f => {
+      DT.choisir(alimN(), x, f.id); d.ouverte = null; sauverDictee();
+      if (dicteeAffichee()) ouvrirDictee(true, `.dl[data-k="${x.k}"] .dl-nom`);
+    });
+    case 'al-dt-jeter': {
+      couperMicro(); st.dict = null; await sauverDictee(); fermer(); rendre();
+      const id = C.uuid();
+      E.al.annuler[id] = async () => { if (E.al.dict) return; st.dict = d; d.ecoute = false; d.partiel = ''; await sauverDictee(); rendre(); };
+      return bandeau('Dictée effacée', `${d.lignes.length} aliment${d.lignes.length > 1 ? 's' : ''}`, { lib: 'Annuler', act: 'dep-annuler', id });
+    }
     case 'al-dt-ok': return enregistrerDictee(N);
   }
 }
+const vivantDt = (d, x) => () => E.al.dict === d && d.ouverte === x.k && DT.ligneDe(d, x.k) === x;
+const redessinerDt = (d, x) => () => { if (dicteeAffichee() && vivantDt(d, x)()) ouvrirDictee(true); };
 async function libererEau() {
   let n = 0;
   for (const x of E.actions) if (x.type === 'water' && x.retenu && x.retenu <= Date.now() + 50) { delete x.retenu; n++; }
@@ -985,10 +1098,6 @@ async function eauAlim(date, ml) {
 }
 async function enregistrerAlim(N) {
   const st = E.al.dlg; if (!st) return;
-  if (st.revue != null) {  // correction d'une ligne de la dictée : retour à la liste, rien n'est enregistré
-    const x = DT.ligneDeSaisie(st); if (!E.al.dict || !E.al.dict.lignes || !DT.ligneValide(N, x)) return;
-    E.al.dict.lignes[st.revue] = x; await sauverDictee(); return ouvrirDictee();
-  }
   const p = AL.payloadSaisie(N, st, C.uuid());
   if (!p) return;
   fermer();
@@ -1008,12 +1117,12 @@ async function retirerAlim(N) {
     const avant = YZ.photo(alimN());
     if (r.efface) E.actions.push(r.efface);  // ajout jamais parti, effacé par le retrait : il revient tel quel
     else if (encore) E.actions = E.actions.filter(y => y !== encore);
-    else return ajouterSaisieAlim('meal_item', AL.remise(x.it, x.d.date, x.m, C.uuid()));
+    else return ajouterSaisieAlim('meal_item', AL.remise(x.it, x.d.date, x.m, C.uuid(), N));
     const note = noterYazio(avant);
     await sauverActions(); await garderYazio(note); modele(); rendre();
     if (r.efface) partager(note); else if (note) envoyerYazio();
   };
-  bandeau('Retiré', x.it.name, { id: cle });
+  bandeau('Retiré', x.it.name, { lib: 'Annuler', act: 'dep-annuler', id: cle });
 }
 function agirAlim(a, t) {
   const N = alimN(); if (!N || N.erreur) return;
@@ -1035,7 +1144,7 @@ function agirAlim(a, t) {
     }
     case 'al-choix': if (dl) { st.dlg = AL.choixAliment(N, dl, +t.dataset.f); ouvrirAlim(N, true); } return;
     case 'al-rapide': if (dl) { st.dlg = { ...dl, rapide: true, food: null, nom: dl.nom ?? dl.q ?? '' }; ouvrirAlim(N, true); } return;
-    case 'al-liste': if (dl) { st.dlg = { date: dl.date, meal: dl.meal, q: dl.q || '', ...(dl.revue != null ? { revue: dl.revue, texte: dl.texte, nom: dl.nom, qte: dl.unite ? '' : dl.qte } : {}) }; ouvrirAlim(N, true); } return;
+    case 'al-liste': if (dl) { st.dlg = { date: dl.date, meal: dl.meal, q: dl.q || '' }; ouvrirAlim(N, true); } return;
     case 'al-unite': {
       if (!dl) return;
       const ap = AL.apercuSaisie(N, dl), u = t.dataset.u;
@@ -1050,7 +1159,55 @@ function agirAlim(a, t) {
     }
     case 'al-ok': return enregistrerAlim(N);
     case 'al-suppr': return retirerAlim(N);
+    case 'al-yz': return chercherYazio();
+    case 'al-yz-pick': return choisirYazio(t.dataset.p);
   }
+}
+// Recherche dans toute la base Yazio (D88) : la fenêtre reste ouverte, le résultat s'y affiche. `st` : état qui porte
+// la requête (q) et le résultat (yz) ; vivant() : cet état est toujours celui affiché ; redessiner() : le remontrer.
+const fenAlimOuverte = dl => ouverte && E.ecran === 'alim' && E.al.dlg === dl;
+async function chercherYz(st, vivant, redessiner) {
+  if (!st || !yazio) return;
+  const q = String(st.q || '').trim();
+  if (q.length < 2) { st.yz = { q, etat: 'erreur', items: [], erreur: 'Tape d’abord au moins deux lettres du nom dans « Rechercher un aliment ».' }; return redessiner(); }
+  st.yz = { q, etat: 'charge', items: [] }; redessiner();
+  let y;
+  try { y = { q, etat: 'ok', items: await yazio.chercher(q) }; }
+  catch (e) {
+    if (!(e instanceof YZ.ErreurYazio)) console.error('yazio recherche', e);
+    y = { q, etat: 'erreur', items: [], erreur: e instanceof YZ.ErreurYazio ? e.message : 'Recherche Yazio impossible pour l’instant.' };
+    if (e.code === 'session') { try { Object.assign(E.yz, await yazio.etat()); } catch (e2) { console.error('yazio état', e2); } }
+  }
+  if (!vivant()) return;
+  st.yz = y; redessiner();
+}
+async function choisirYz(st, pid, vivant, redessiner, appliquer) {
+  if (!st || !st.yz || st.yz.choix || !yazio) return;
+  st.yz = { ...st.yz, choix: pid, erreur: '' }; redessiner();
+  let f;
+  try { f = await yazio.produit(pid); }
+  catch (e) {
+    if (!(e instanceof YZ.ErreurYazio)) console.error('yazio produit', e);
+    if (!vivant()) return;
+    st.yz = { ...st.yz, choix: null, erreur: e instanceof YZ.ErreurYazio ? e.message : 'Fiche Yazio illisible : choisis un autre produit.' };
+    return redessiner();
+  }
+  E.yzAl = [f, ...E.yzAl.filter(x => x.yz !== f.yz)].slice(0, 200);
+  try { await store.ecrire('yz_aliments', E.yzAl); }
+  catch (e) { console.error('yazio produit gardé', e); }  // la saisie porte la fiche : rien ne se perd si ce rangement échoue
+  if (vivant()) appliquer(f);
+}
+function chercherYazio() {
+  const dl = E.al.dlg;
+  return chercherYz(dl, () => E.al.dlg === dl, () => { if (fenAlimOuverte(dl)) ouvrirAlim(alimN(), true); });
+}
+function choisirYazio(pid) {
+  const dl = E.al.dlg;
+  return choisirYz(dl, pid, () => E.al.dlg === dl, () => { if (fenAlimOuverte(dl)) ouvrirAlim(alimN(), true); }, f => {
+    const N = alimN(), { yz, ...reste } = dl;
+    E.al.dlg = AL.choixAliment(N, reste, AL.aliment(N, f.id).id);
+    if (fenAlimOuverte(E.al.dlg)) ouvrirAlim(N, true);
+  });
 }
 // Frappe dans la fenêtre de saisie : aperçu et bouton tenus à jour sans re-rendu (le clavier reste ouvert).
 function majSaisieAlim(N) {
@@ -1079,9 +1236,18 @@ RC.enregistrer('al-q', {
   choisir: x => {
     const N = alimN(), dl = E.al.dlg; if (!N || !dl) return;
     E.al.dlg = x.creer != null ? { ...dl, rapide: true, food: null, nom: x.creer } : AL.choixAliment(N, dl, x.id);
-    // ligne dictée « 200 g de … » : le poids dit est gardé pour l'aliment choisi
-    if (dl.revue != null && dl.qte && x.creer == null) Object.assign(E.al.dlg, { unite: '', qte: dl.qte });
     ouvrirAlim(N, true);
+  },
+});
+RC.enregistrer('dt-q', {
+  etiquette: 'Aliments',
+  saisie: q => { const d = E.al.dict, x = d && d.ouverte ? DT.ligneDe(d, d.ouverte) : null; if (x) x.q = q; },
+  source: q => { const N = alimN(); return N && !N.erreur ? AL.sourceAliments(N, q) : SANS; },
+  choisir: r => {
+    const N = alimN(), d = E.al.dict, x = d && d.ouverte ? DT.ligneDe(d, d.ouverte) : null; if (!N || !x) return;
+    if (r.creer != null) DT.rapide(x, r.creer); else DT.choisir(N, x, r.id);
+    d.ouverte = null; sauverDictee();
+    ouvrirDictee(true, x.rapide ? `#dri-${x.k}` : `.dl[data-k="${x.k}"] .dl-nom`);
   },
 });
 RC.installer(document);
@@ -1181,7 +1347,7 @@ async function effacer() {
   fermerFeuille();
   await store.toutEffacer();
   if (yazio) await yazio.deconnecter();
-  Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null;
+  Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null; E.yzAl = [];
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
   Object.assign(E, { cfg: null, gh: null, snap: null, etag: null, M: null, actions: [], historique: [], debriefs: [], ressentis: {}, mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } }, ecranPlein: null, msg: '', msgErr: false, derniere: null });
@@ -1291,10 +1457,12 @@ c.addEventListener('pointerdown', e => { const sv = e.target.closest && e.target
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'f-cfg') testerEtEnregistrer(); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
-document.addEventListener('input', e => {  // texte de la dictée : gardé à chaque frappe, sans re-rendu
-  const t = e.target.closest('[data-dt]'), d = E.al.dict; if (!t || !d) return;
-  d.texte = t.value; sauverDictee();
-  const b = c.querySelector('[data-act="al-dt-liste"]'); if (b) b.disabled = !d.texte.trim();
+document.addEventListener('input', e => {  // repas dictés : texte tapé sans micro, quantités et kcal des lignes
+  const d = E.al.dict; if (!d) return;
+  const t = e.target.closest('[data-dt],[data-dtq],[data-dtk]'); if (!t) return;
+  if (t.dataset.dtq || t.dataset.dtk) return saisieDictee(t);
+  d.ecrit = t.value; sauverDictee();
+  const b = c.querySelector('[data-act="al-dt-ecrit"]'); if (b) b.disabled = !d.ecrit.trim();
 });
 // filtre exercice de l'historique muscu : seule la liste est reconstruite, le clavier reste ouvert
 document.addEventListener('input', e => {
@@ -1450,6 +1618,7 @@ async function demarrer() {
   const mu = await store.lire('muscu');
   if (mu) { E.mu.brouillons = mu.brouillons || []; E.mu.perso = mu.perso || {}; }
   E.al.dict = await store.lire('dictee') || null;
+  E.yzAl = await store.lire('yz_aliments') || [];
   await preparerYazio();
   E.snap = await store.lire('snap') || null;
   E.etag = await store.lire('etag') || null;

@@ -1,77 +1,260 @@
-// Fenêtre « Dicter un repas » (D87) : étape 1, le texte (micro ou clavier) ; étape 2, la liste à relire. Rien n'est
-// enregistré avant « Enregistrer ». Fonctions pures, testées dans tests/dictee-vue.test.mjs ; les clics sont dans app.js.
-// d : {date, meal, texte, partiel, ecoute, erreur, lignes: null | [ligne]} ; une ligne reprend les champs de la fenêtre
-// de saisie d'alim.js (date, meal, food, unite, qte, rapide, nom, kcal, p, g, l) plus texte, doutes, candidats, eau, ml.
+// Fenêtre « Repas dictés » (D87, refaite en D89) : une seule vue, la liste des aliments rangés par repas, modifiable
+// sur place (aliment, quantité, unité, repas), comme les séries d'une séance de muscu. Chaque dictée ajoute ses
+// aliments à la liste ; rien n'est enregistré avant « Enregistrer ». Fonctions pures, testées dans
+// tests/dictee-vue.test.mjs ; les clics sont dans app.js.
+// d : {date, meal (repas par défaut), texte (tout ce qui a été dit), lignes: [ligne], incompris: [{t, s, date, meal, eau?}],
+//      session: {id, cible ('jour' | repas), date, texte, retires: [{c, f, food}] (clés des lignes retirées), vus: [texte]} | null, n (compteur de repères)}
+// ligne : champs de la fenêtre de saisie d'alim.js (date, meal, food, unite, qte, rapide, nom, kcal) plus k (repère),
+// texte (ce qui a été dit), cle (morceau et quantité dits), s (dictée qui l'a produite), touche (modifiée à la main).
 import { esc, addD } from './plan.js';
-import { REPAS, REPAS_LIB, apercuSaisie, rapideValide, kc, litres, payloadSaisie, quantite, titreJour } from './alim.js';
+import { REPAS_LIB, aliment, apercuSaisie, rapideValide, kc, lireNombre, payloadSaisie, portionLib, titreJour, blocYazio, choixAliment } from './alim.js';
 import { analyser } from './dictee.js';
-import { disponible } from './voix.js';
+import { plier, champ } from './recherche.js';
+import { disponible, ajouter, sansFin } from './voix.js';
 
-const MICRO = '<svg viewBox="0 0 24 24" aria-hidden="true" class="dt-ico"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>';
-export const boutonDicter = enCours => `<button type="button" class="btn btn-secondaire btn-large dt-ouvrir" data-act="al-dicter" aria-haspopup="dialog">${MICRO}${enCours ? 'Reprendre la dictée en cours' : 'Dicter un repas'}</button>`;
+export const ORDRE = ['breakfast', 'lunch', 'snack', 'dinner'];
+const ICONE = '<svg viewBox="0 0 24 24" aria-hidden="true" class="dt-ico"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>';
+export const boutonDicter = enCours => `<button type="button" class="btn btn-secondaire btn-large dt-ouvrir" data-act="al-dicter" aria-haspopup="dialog">${ICONE}${enCours ? 'Reprendre la dictée en cours' : 'Dicter un repas'}</button>`;
+const nb = v => (v == null ? '' : String(v).replace('.', ','));
+const leRepas = m => (m === 'snack' ? 'l’en-cas' : `le ${REPAS_LIB[m].toLowerCase()}`);
 
-/** Texte → lignes de la fenêtre (quantités en texte, comme dans la saisie d'un aliment). */
-export const lignesDe = (N, d, T = N.today) => analyser(d.texte, N.foods || [], { date: d.date, meal: d.meal, aujourdhui: T }, addD)
-  .map(x => ({ ...x, qte: x.qte == null ? '' : String(x.qte).replace('.', ',') }));
+// ---------- état ----------
+export const nouvelleDictee = (date, meal) => ({ date, meal, texte: '', lignes: [], incompris: [], session: null, n: 0 });
+const repere = d => `l${++d.n}`;
+const cle = x => `${x.date}|${x.meal}|${plier(x.texte || '')}|${x.unite || ''}|${x.qte ?? ''}`;
+export const cleDe = x => x.cle || cle(x);
 
-export function ligneValide(N, x) {
-  return x.eau ? x.ml > 0 && x.ml <= 15000 : x.rapide ? rapideValide(x) : !!apercuSaisie(N, x);
+const faible = x => plier(x.texte || '');
+const marque = x => ({ c: cleDe(x), f: faible(x), food: x.food ?? null });  // ligne retirée : ses trois clés
+const lireMarque = r => (typeof r === 'string' ? { c: r, f: null, food: null } : r);
+/** Lignes relues : une ligne déjà là garde son objet (recherche en cours, corrections) ; corrigée à la main, elle reste
+ * telle quelle ; retirée, elle ne revient pas. Reconnue au morceau dit et à sa quantité, sinon au morceau seul (la suite
+ * du texte a changé son repas ou sa quantité), sinon à l'aliment trouvé, sinon à un morceau provisoire que la version
+ * définitive complète (« 150 g de ri » → « 150 g de riz »). */
+const PASSES = [
+  [(x, y) => x.cle === cleDe(y), (x, r) => x.cle === r.c],
+  [(x, y) => !!faible(x) && faible(x) === faible(y), (x, r) => !!faible(x) && faible(x) === r.f],
+  [(x, y) => x.food != null && x.food === y.food, (x, r) => x.food != null && x.food === r.food],
+  [(x, y) => faible(y).length >= 2 && faible(x).startsWith(faible(y)), (x, r) => !!r.f && r.f.length >= 2 && faible(x).startsWith(r.f)],
+];
+export function reprendre(nouv, avant, retires) {
+  const reste = [...(avant || [])], ret = (retires || []).map(lireMarque), R = nouv.map(() => undefined);
+  for (const [avecLigne, avecRetrait] of PASSES) {
+    nouv.forEach((x, i) => {
+      if (R[i] !== undefined) return;
+      const j = ret.findIndex(r => avecRetrait(x, r)); if (j >= 0) { ret.splice(j, 1); R[i] = null; return; }
+      const k = reste.findIndex(y => avecLigne(x, y)); if (k < 0) return;
+      const [y] = reste.splice(k, 1);
+      if (!y.touche) { for (const c of Object.keys(y)) if (!['k', 's', 'q', 'yz'].includes(c)) delete y[c]; Object.assign(y, x); }
+      y.cle = x.cle; R[i] = y;
+    });
+  }
+  return nouv.map((x, i) => (R[i] === undefined ? x : R[i])).filter(Boolean);
+}
+
+/** Dictée gardée par une version précédente (texte, puis liste à relire) : remise au format d'une seule liste. */
+export function migrer(N, d, T) {
+  if (!d || !d.date) return null;
+  if (Array.isArray(d.incompris) && Array.isArray(d.lignes)) return { ...d, n: d.n || 0, session: d.session || null };
+  const n = { ...nouvelleDictee(d.date, d.meal || 'lunch'), texte: d.texte || '' };
+  const L = Array.isArray(d.lignes) ? d.lignes : Array.isArray(d.avant) ? d.avant : null;
+  if (L) n.lignes = L.filter(x => !x.eau).map(x => ({ ...x, k: repere(n), qte: x.qte == null ? '' : String(x.qte), touche: true }));
+  else if (n.texte.trim()) { const t = n.texte; n.texte = ''; ecrit(N, n, t, 'jour', T); n.session = null; }
+  return n;
+}
+
+export function debut(d, cible, date = d.date) { d.session = { id: `s${++d.n}`, cible, date, texte: '', retires: [], vus: [] }; return d.session; }
+
+/** Morceau dit (ou écrit) pour la dictée `s` : ajouté à son texte, puis tout ce texte est relu (un repère de repas dit
+ * au début vaut pour la suite). `provisoire` : fin de texte gardée sans confirmation, que ce morceau remplace. */
+export function entendu(N, d, s, t, T, provisoire = '') {
+  if (!s) return;
+  s.texte = ajouter(sansFin(s.texte, provisoire), t);
+  d.texte = ajouter(sansFin(d.texte, provisoire), t);
+  relire(N, d, s, T);
+}
+export function ecrit(N, d, t, cible, T) { entendu(N, d, debut(d, cible), t, T); }
+
+function relire(N, d, s, T) {
+  const repas = s.cible === 'jour' ? null : s.cible, vus = [...s.vus], nouv = [], inc = [];
+  let eau = false;
+  for (const x of analyser(s.texte, N.foods || [], { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD)) {
+    const y = repas ? { ...x, meal: repas, date: s.date } : x;  // micro d'un repas : tout va dans ce repas
+    if (y.eau) { eau = true; continue; }
+    if (y.incompris) {
+      const j = vus.indexOf(y.texte);
+      if (j >= 0) vus.splice(j, 1); else inc.push({ t: y.texte, s: s.id, date: y.date, meal: y.meal });
+      continue;
+    }
+    const { doutes, candidats, incompris, dite, ...l } = y;
+    nouv.push({ ...l, cle: cle(y), qte: nb(y.qte) });
+  }
+  if (eau) inc.push({ t: 'eau', s: s.id, eau: true });
+  const avant = d.lignes.filter(x => x.s === s.id);
+  const R = reprendre(nouv, avant, s.retires).map(x => (x.k ? x : { ...x, k: repere(d), s: s.id }));
+  const gardees = new Set(R.map(x => x.k));
+  const corrigees = avant.filter(x => x.touche && !gardees.has(x.k));  // modifiée à la main : jamais perdue à la relecture
+  d.lignes = [...d.lignes.filter(x => x.s !== s.id), ...corrigees, ...R];
+  d.incompris = [...d.incompris.filter(x => x.s !== s.id), ...inc];
+}
+
+// ---------- modifications d'une ligne ----------
+export const ligneDe = (d, k) => d.lignes.find(x => x.k === k) || null;
+const touche = x => { x.touche = true; delete x.q; delete x.yz; return x; };
+
+/** Retire une ligne ; rend la fonction qui la remet à sa place. */
+export function retirer(d, k) {
+  const i = d.lignes.findIndex(x => x.k === k); if (i < 0) return null;
+  const [x] = d.lignes.splice(i, 1), s = d.session && x.s === d.session.id ? d.session : null, m = marque(x);
+  if (s) s.retires.push(m);  // la relecture de cette dictée ne la remet pas
+  return () => {
+    if (d.lignes.some(y => y.k === x.k)) return;
+    d.lignes.splice(Math.min(i, d.lignes.length), 0, x);
+    if (s) { const j = s.retires.indexOf(m); if (j >= 0) s.retires.splice(j, 1); }
+  };
+}
+export function deplacer(d, k, meal) { const x = ligneDe(d, k); if (x && REPAS_LIB[meal]) touche(x).meal = meal; return x; }
+export function ajouterLigne(d, meal, date = d.date, texte = '') {
+  const x = { k: repere(d), date, meal: REPAS_LIB[meal] ? meal : d.meal, food: null, unite: '', qte: '', texte, touche: true };
+  d.lignes.push(x); return x;
+}
+/** « Pas compris : … ajouter » : le morceau devient une ligne à choisir. */
+export function depuisIncompris(d, i) {
+  const y = d.incompris[i]; if (!y || y.eau) return null;
+  d.incompris.splice(i, 1);
+  if (d.session && y.s === d.session.id) d.session.vus.push(y.t);
+  return ajouterLigne(d, y.meal || d.meal, y.date || d.date, y.t);
+}
+/** Aliment choisi : la quantité dite reste (« 200 g de … », « 2 tranches » si l'aliment a cette portion), sinon la
+ * dernière quantité utilisée, une portion ou 100. */
+export function choisir(N, x, id) {
+  const f = aliment(N, id); if (!f) return x;
+  const q = lireNombre(x.qte), garde = !x.rapide && q != null && q > 0 && (!x.unite || (f.servings || []).some(s => s.name === x.unite));
+  const b = choixAliment(N, { date: x.date, meal: x.meal }, f.id);
+  Object.assign(x, { food: f.id, rapide: false, unite: garde ? x.unite || '' : b.unite, qte: garde ? x.qte : b.qte });
+  delete x.nom; delete x.kcal;
+  return touche(x);
+}
+export function rapide(x, nom) {
+  Object.assign(x, { rapide: true, food: null, unite: '', qte: '', nom: String(nom || '').trim(), kcal: x.kcal || '' });
+  return touche(x);
+}
+/** Cran suivant du « − / + » : 5 g (ou ml) jusqu'à 30, puis 10 ; une demi-portion. Jamais sous un cran. */
+export function pas(x, sens) {
+  const q = lireNombre(x.qte) ?? 0, p = x.unite ? 0.5 : (sens > 0 ? q < 30 : q <= 30) ? 5 : 10;
+  const k = q / p + 1e-9 * sens, v = Math.max(sens < 0 ? p : 0, (sens > 0 ? Math.floor(k) + 1 : Math.ceil(k) - 1) * p);
+  return nb(Math.round(v * 10) / 10);
+}
+/** Bascule g ↔ portion : même poids, arrondi à la demi-portion. */
+export function unite(N, x, u) {
+  const f = aliment(N, x.food), s = u ? (f && f.servings || []).find(y => y.name === u) : null;
+  if (!f || (u && !s)) return x;
+  const a = apercuSaisie(N, x);
+  x.qte = u ? nb(a && s.amount > 0 ? Math.max(0.5, Math.round(a.amount / s.amount * 2) / 2) : 1) : nb(a ? Math.round(a.amount) : 100);
+  x.unite = u || '';
+  return touche(x);
+}
+
+// ---------- valeurs et enregistrement ----------
+export const ligneValide = (N, x) => (x.rapide ? rapideValide(x) : x.food != null && !!apercuSaisie(N, x));
+export function kcalLigne(N, x) {
+  if (x.rapide) return rapideValide(x) ? lireNombre(x.kcal) : null;
+  const a = x.food != null ? apercuSaisie(N, x) : null; return a ? a.kcal : null;
 }
 export const aCompleter = (N, L) => L.filter(x => !ligneValide(N, x)).length;
+export const total = (N, L) => L.reduce((s, x) => s + (kcalLigne(N, x) || 0), 0);
+/** Saisies à enregistrer : [{type, payload}], lignes valides seulement. */
+export const saisies = (N, L, uid) => L.filter(x => ligneValide(N, x)).map(x => ({ type: 'meal_item', payload: payloadSaisie(N, x, uid()) }));
 
-/** Saisies à enregistrer : [{type, payload}]. L'eau s'ajoute à celle du jour (l'action porte le total). */
-export function saisies(N, L, uid) {
-  const R = [], eau = new Map();
-  for (const x of L) {
-    if (!ligneValide(N, x)) continue;
-    if (x.eau) eau.set(x.date, (eau.get(x.date) || 0) + x.ml);
-    else R.push({ type: 'meal_item', payload: payloadSaisie(N, x, uid()) });
+// ---------- rendu ----------
+export const ecouteTxt = d => (d.session && d.session.cible !== 'jour' ? `Je t’écoute pour ${leRepas(d.session.cible)}…` : 'Je t’écoute…');
+export function equivalent(N, x) {
+  const f = aliment(N, x.food), a = x.unite ? apercuSaisie(N, x) : null;
+  return a ? `= ${nb(Math.round(a.amount * 10) / 10)} ${f.unit === 'ml' ? 'ml' : 'g'}` : '';
+}
+const kcTxt = k => (k != null ? `${kc(k)} kcal` : '');
+const idRepas = (date, m) => `dr-${date}-${m}`;
+
+function ligne(N, d, x, yazio) {
+  const f = x.food != null ? aliment(N, x.food) : null, K = esc(x.k), ouvert = d.ouverte === x.k, menu = d.menu === x.k;
+  const nom = f ? f.name : x.rapide ? x.nom : x.texte ? `Choisir « ${x.texte} »` : 'Choisir un aliment';
+  let h = `<div class="dl${ligneValide(N, x) ? '' : ' dl-ko'}" data-k="${K}"><div class="dl1">` +
+    `<button type="button" class="dl-nom${f || x.rapide ? '' : ' vide'}" data-act="al-dt-nom" data-k="${K}" aria-expanded="${ouvert}"><span>${esc(nom)}</span><i aria-hidden="true">▾</i></button>` +
+    `<span class="dl-kc" id="dk-${K}">${kcTxt(kcalLigne(N, x))}</span>` +
+    `<button type="button" class="dl-menu" data-act="al-dt-menu" data-k="${K}" aria-haspopup="menu" aria-expanded="${menu}" aria-label="Déplacer ou retirer : ${esc(nom)}">⋯</button></div>`;
+  if (f) {
+    const u = f.unit === 'ml' ? 'ml' : 'g', S = f.servings || [], vus = S.slice(0, 3);
+    if (x.unite && !vus.some(s => s.name === x.unite)) vus.push(...S.filter(s => s.name === x.unite));
+    const us = [['', u], ...vus.map(s => [s.name, portionLib(s.name)])], on = v => v === (x.unite || '');
+    h += `<div class="dl2"><button type="button" class="dl-pm" data-act="al-dt-pm" data-k="${K}" data-d="-1" aria-label="Moins">−</button>` +
+      `<input class="dl-q" type="text" inputmode="decimal" autocomplete="off" data-dtq="${K}" value="${esc(x.qte ?? '')}" aria-label="Quantité de ${esc(f.name)}${x.unite ? ` en ${esc(portionLib(x.unite))}` : ` en ${u}`}">` +
+      `<button type="button" class="dl-pm plus" data-act="al-dt-pm" data-k="${K}" data-d="1" aria-label="Plus">+</button>` +
+      (us.length > 1 ? `<span class="seg dl-un" role="group" aria-label="Unité">${us.map(([v, l]) => `<button type="button" data-act="al-dt-un" data-k="${K}" data-u="${esc(v)}" class="${on(v) ? 'on' : ''}" aria-pressed="${on(v)}">${esc(l)}</button>`).join('')}</span>` : `<span class="dl-eq">${u}</span>`) +
+      `<span class="dl-eq" id="de-${K}">${equivalent(N, x)}</span></div>`;
+  } else if (x.rapide) {
+    h += `<div class="dl2"><label class="dl-lib" for="dri-${K}">Énergie (kcal)</label><input class="dl-q" id="dri-${K}" type="text" inputmode="decimal" autocomplete="off" data-dtk="${K}" value="${esc(x.kcal ?? '')}"></div>`;
   }
-  for (const [date, ml] of eau) { const d = N.days.find(y => y.date === date); R.push({ type: 'water', payload: { date, ml: Math.min(15000, ((d && d.water_ml) || 0) + ml) } }); }
+  if (ouvert) {
+    h += `<div class="dl-cherche">${champ('dt-q', { etiquette: 'Rechercher un aliment', placeholder: 'riz, skyr, banane…', valeur: x.q ?? '', ouvert: true })}` +
+      `<div class="act col al-yz-bloc">${blocYazio(x, yazio, 'al-dt', ` data-k="${K}"`)}</div></div>`;
+  }
+  if (menu) {
+    h += `<div class="dl-pop" role="menu" aria-label="${esc(nom)}"><p class="dl-pt">Déplacer vers</p>` +
+      ORDRE.filter(m => m !== x.meal).map(m => `<button type="button" role="menuitem" data-act="al-dt-dep" data-k="${K}" data-m="${m}">${REPAS_LIB[m]}</button>`).join('') +
+      `<button type="button" role="menuitem" class="r" data-act="al-dt-x" data-k="${K}">Retirer</button></div>`;
+  }
+  return h + '</div>';
+}
+
+function boite(N, d, date, m, L, o) {
+  const ec = !!(d.ecoute && d.session && d.session.cible === m && d.session.date === date), lib = REPAS_LIB[m];
+  const quand = date !== d.date ? ` · ${titreJour(date, o.T)}` : '';
+  return `<section class="dt-rep"><h4 class="dt-rh"><span>${lib}${esc(quand)}</span><small id="${idRepas(date, m)}">${L.length ? kcTxt(total(N, L)) : ''}</small></h4>` +
+    L.map(x => ligne(N, d, x, o.yazio)).join('') +
+    `<div class="dt-fant"><button type="button" class="dt-aj" data-act="al-dt-aj" data-m="${m}" data-date="${date}"><span class="dt-plus" aria-hidden="true">+</span>Ajouter un aliment</button>` +
+    (o.voix ? `<button type="button" class="dt-mic${ec ? ' on' : ''}" data-act="al-dt-micro" data-m="${m}" data-date="${date}" aria-pressed="${ec}" aria-label="${ec ? 'Arrêter le micro' : `Dicter ${leRepas(m)}${esc(quand)}`}">${ICONE}</button>` : '') +
+    '</div></section>';
+}
+
+/** Pied : ce qui reste à choisir, total et enregistrement (mis à jour seul pendant la frappe d'une quantité). */
+export function pied(N, d) {
+  const L = d.lignes, n = L.length, ko = aCompleter(N, L);
+  return `<div class="dt-total"><span${ko ? ' class="dt-reste" role="status"' : ''}>${ko ? `${ko} aliment${ko > 1 ? 's' : ''} à choisir ou à compléter` : 'Total de la dictée'}</span><b>${kc(total(N, L))} kcal</b></div>` +
+    `<button type="button" class="btn btn-principal btn-large" data-act="al-dt-ok"${ko || !n ? ' disabled' : ''}>${n ? `Enregistrer ${n} aliment${n > 1 ? 's' : ''}` : 'Enregistrer'}</button>`;
+}
+/** Totaux affichés (jour, repas, pied) : [id, html]. */
+export function totaux(N, d) {
+  const R = [['dt-tot', kcTxt(total(N, d.lignes))], ['dt-pied', pied(N, d)]];
+  for (const date of new Set([d.date, ...d.lignes.map(x => x.date)])) for (const m of ORDRE) {
+    const G = d.lignes.filter(x => x.date === date && x.meal === m); R.push([idRepas(date, m), G.length ? kcTxt(total(N, G)) : '']);
+  }
   return R;
 }
 
-function etapeTexte(d, T) {
-  const voix = disponible();
-  return `<h3 id="fen-titre">Dicter un repas</h3><div class="m">${titreJour(d.date, T)}</div>` +
-    `<p class="texte-doux">${voix ? 'Dis' : 'Écris'} tout en vrac, un repas ou la journée entière. Exemple : « ce midi 150 g de riz, deux œufs et un yaourt, ce soir des pâtes ».</p>` +
-    (voix ? `<button type="button" class="btn btn-large dt-micro ${d.ecoute ? 'btn-danger on' : 'btn-principal'}" data-act="al-dt-micro" aria-pressed="${!!d.ecoute}">${MICRO}${d.ecoute ? 'Arrêter' : d.texte ? 'Continuer à parler' : 'Parler'}</button>` : '') +
-    `<p class="dt-partiel" id="dt-partiel" role="status">${d.ecoute ? esc(d.partiel || 'Je t’écoute…') : ''}</p>` +
-    (d.erreur ? `<p class="alerte" role="alert">${esc(d.erreur)}</p>` : '') +
-    `<div class="fm"><label for="dt-txt">Texte${voix ? ' (modifiable)' : ', ou micro du clavier'}</label><textarea id="dt-txt" rows="5" maxlength="4000" data-dt="texte">${esc(d.texte || '')}</textarea></div>` +
-    `<div class="act col"><button type="button" class="btn ${d.texte && !d.ecoute ? 'btn-principal' : 'btn-secondaire'} btn-large" data-act="al-dt-liste"${(d.texte || '').trim() ? '' : ' disabled'}>Préparer la liste</button></div>`;
-}
-
-function ligne(N, x, i) {
-  const f = x.food != null ? (N.foods || []).find(y => y.id === x.food) : null, ap = x.eau ? null : apercuSaisie(N, x), ok = ligneValide(N, x);
-  const nom = x.eau ? 'Eau' : x.rapide ? x.nom : f ? f.name : `« ${x.texte} »`;
-  const q = x.eau ? litres(x.ml) : x.rapide ? 'saisie rapide' : ap ? quantite({ amount: ap.amount, unit: f.unit, serving_name: x.unite || null, serving_qty: x.unite ? parseFloat(String(x.qte).replace(',', '.')) : null }) : f ? 'quantité à indiquer' : 'à choisir dans ta liste ou à saisir';
-  const k = x.eau ? '' : x.rapide ? kc(parseFloat(String(x.kcal).replace(',', '.'))) : ap ? kc(ap.kcal) : '';
-  const dits = (x.doutes || []).slice();
-  return `<li class="dt-l${ok ? '' : ' dt-ko'}"><button type="button" class="dt-ed" data-act="al-dt-ed" data-i="${i}"${x.eau ? ' disabled' : ' aria-haspopup="dialog"'}><span class="n">${esc(nom)}</span><span class="q">${esc(q)}</span><span class="k">${k}</span>` +
-    (dits.length ? `<small class="dt-doute">${esc(dits.join(' · '))}</small>` : '') + `</button><button type="button" class="dt-x" data-act="al-dt-x" data-i="${i}" aria-label="Retirer ${esc(nom)} de la liste">×</button></li>`;
-}
-
-function etapeListe(N, d, T) {
-  const L = d.lignes, n = L.length, ko = aCompleter(N, L);
-  let h = '<h3 id="fen-titre">Vérifie la liste</h3>';
-  if (!n) return h + '<p class="texte-doux">Aucun aliment reconnu dans ce texte.</p><div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-dt-texte">Reprendre le texte</button></div>';
-  h += '<div class="m">Touche une ligne pour la corriger. Rien n’est encore enregistré.</div>';
-  const dates = [...new Set(L.map(x => x.date))].sort();
-  for (const date of dates) for (const m of REPAS) {
-    const G = L.map((x, i) => ({ x, i })).filter(({ x }) => x.date === date && x.meal === m); if (!G.length) continue;
-    h += `<h4 class="dt-g">${REPAS_LIB[m]}${dates.length > 1 || date !== T ? ` · ${titreJour(date, T)}` : ''}</h4><ul class="dt-liste">${G.map(({ x, i }) => ligne(N, x, i)).join('')}</ul>`;
+/** o : {T, voix (micro disponible), yazio ('ok' | 'hors' | 'absent')}. Champs d'affichage de d : ecoute, partiel,
+ * erreur, ouverte (repère de la ligne dont la recherche est ouverte), menu, ecrit (texte tapé sans micro). */
+export function fenDictee(N, d, T, { voix = disponible(), yazio = 'absent' } = {}) {
+  const o = { T, voix, yazio }, L = d.lignes, jour = !!(d.ecoute && d.session && d.session.cible === 'jour');
+  let h = '<h3 id="fen-titre">Repas dictés</h3>' +
+    `<div class="dt-jour"><b>${esc(titreJour(d.date, T))}</b><span class="dt-tot" id="dt-tot">${kcTxt(total(N, L))}</span>` +
+    (voix ? `<button type="button" class="dt-mic grand${jour ? ' on' : ''}" data-act="al-dt-micro" data-m="" data-date="${d.date}" aria-pressed="${jour}" aria-label="${jour ? 'Arrêter le micro' : 'Dicter la journée'}">${ICONE}</button>` : '') + '</div>';
+  if (voix) h += `<p class="dt-partiel" id="dt-partiel" role="status">${d.ecoute ? esc(d.partiel || ecouteTxt(d)) : L.length ? '' : 'Touche un micro et dis ce que tu as mangé, en une ou plusieurs fois : en haut pour la journée, ou celui d’un repas.'}</p>`;
+  else {
+    h += `<div class="fm dt-ecrit"><label for="dt-txt">Écris ce que tu as mangé, en vrac</label><textarea id="dt-txt" class="dt-txt" rows="3" maxlength="4000" data-dt="ecrit" placeholder="ce midi 150 g de riz et deux œufs, ce soir des pâtes">${esc(d.ecrit || '')}</textarea>` +
+      `<button type="button" class="btn btn-secondaire btn-large" data-act="al-dt-ecrit"${(d.ecrit || '').trim() ? '' : ' disabled'}>Ajouter à la liste</button></div>`;
   }
-  return h + `<div class="act col">${ko ? `<p class="dt-reste" role="status">${ko} ligne${ko > 1 ? 's' : ''} à compléter ou à retirer</p>` : ''}` +
-    `<button type="button" class="btn btn-principal btn-large" data-act="al-dt-ok"${ko ? ' disabled' : ''}>Enregistrer ${n} aliment${n > 1 ? 's' : ''}</button>` +
-    '<button type="button" class="btn btn-secondaire" data-act="al-dt-texte">‹ Reprendre le texte</button><button type="button" class="btn btn-discret" data-act="al-dt-jeter">Abandonner cette dictée</button></div>';
+  if (d.erreur) h += `<p class="alerte" role="alert">${esc(d.erreur)}</p>`;
+  for (const date of [...new Set([d.date, ...L.map(x => x.date)])].sort()) for (const m of ORDRE) {
+    const G = L.filter(x => x.date === date && x.meal === m);
+    if (date === d.date || G.length) h += boite(N, d, date, m, G, o);
+  }
+  const inc = d.incompris.map((y, i) => ({ y, i })).filter(({ y }) => !y.eau);
+  if (inc.length) h += `<p class="dt-inc">Pas compris : ${inc.map(({ y, i }) => `« ${esc(y.t)} » <button type="button" data-act="al-dt-inc" data-i="${i}">ajouter</button>`).join(', ')} · rien n’a été ajouté.</p>`;
+  if (d.incompris.some(y => y.eau)) h += '<p class="dt-inc">L’eau entendue n’est pas ajoutée ici : note-la avec les verres de l’onglet Alimentation.</p>';
+  if ((d.texte || '').trim()) h += `<details class="dt-texte"><summary>Voir le texte dicté</summary><p>${esc(d.texte)}</p></details>`;
+  if (L.length || (d.texte || '').trim()) h += '<div class="act"><button type="button" class="btn btn-discret" data-act="al-dt-jeter">Tout effacer</button></div>';
+  return h + `<div class="dt-pied" id="dt-pied">${pied(N, d)}</div>`;
 }
-export const fenDictee = (N, d, T) => (d.lignes ? etapeListe(N, d, T) : etapeTexte(d, T));
-
-/** Fenêtre de saisie ouverte sur une ligne : aliment connu, sinon recherche préremplie avec ce qui a été dit. */
-export const saisieDeLigne = (x, i) => ({ ...x, revue: i, q: x.food == null && !x.rapide ? x.texte : '', nom: x.nom ?? x.texte });
-/** Ligne corrigée : les doutes tombent, l'utilisateur vient de confirmer. */
-export const ligneDeSaisie = st => { const { revue, q, cible, ...x } = st; return { ...x, doutes: [] }; };
 
 // ---------- Yazio (Réglages et onglet Alimentation) ----------
 /** y : {natif, connecte, perdu, email, file, erreur, occupe} */

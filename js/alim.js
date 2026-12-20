@@ -25,8 +25,14 @@ const PORTION_FR = {
   cup: 'tasse', glass: 'verre', bottle: 'bouteille', can: 'canette', package: 'paquet', pack: 'paquet', bar: 'barre',
   bowl: 'bol', plate: 'assiette', handful: 'poignée', pot: 'pot', jar: 'pot', scoop: 'dose', each: 'pièce', unit: 'unité',
   pinch: 'pincée', leaf: 'feuille', egg: 'œuf', fillet: 'filet', stick: 'bâtonnet', cube: 'cube', mug: 'mug', shot: 'shot',
+  whole: 'pièce', fruit: 'fruit', cake: 'gâteau', roll: 'petit pain', burger: 'pain', bag: 'sachet', sausage: 'saucisse',
 };
-export const portionLib = n => PORTION_FR[String(n).trim().toLowerCase()] ?? n;
+// « portion.medium », « cup.sliced » : portion de base et précision
+const PRECISION = { regular: b => b, whole: b => b, small: b => `${b}, petite`, medium: b => `${b}, moyenne`, large: b => `${b}, grande`, half: b => `demi-${b}`, sliced: b => `${b} en tranches`, mashed: b => `${b} en purée`, chopped: b => `${b} hachée`, halves: b => `${b} en moitiés` };
+export const portionLib = n => {
+  const k = String(n).trim().toLowerCase(), [b, p, ...r] = k.split('.');
+  return PORTION_FR[k] ?? (p && !r.length && PORTION_FR[b] && PRECISION[p] ? PRECISION[p](PORTION_FR[b]) : n);
+};
 const pluriel = (n, q) => (q >= 2 && /^[a-zàâçéèêëîïôûùüÿœ]+$/i.test(n) && !/[sxz]$/i.test(n) ? n + 's' : n);
 
 /** « 2 portions (80 g) », « 200 g », « 1,5 assiette (450 g) ». */
@@ -99,9 +105,10 @@ function jourDe(N, date) {
   return d;
 }
 function valeurs(N, p, ancien) {
-  const fid = p.food_id ?? (ancien && ancien.food_id);
+  const yf = p.yazio_food && p.yazio_food.yz ? p.yazio_food : null;
+  const fid = p.food_id ?? (yf ? 'yz:' + yf.yz : null) ?? (ancien && ancien.food_id);
   if (fid != null) {
-    const f = (N.foods || []).find(x => x.id === fid);
+    const f = aliment(N, fid) || (yf && !p.food_id ? { ...yf, id: fid } : null);
     const amount = p.amount ?? (f && p.serving_name ? grammes(f, p.serving_name, p.serving_qty ?? 1) : ancien && ancien.amount);
     let v;
     if (f) v = valeursAliment(f, amount);
@@ -143,11 +150,14 @@ export function appliquerSaisie(N, type, p, marque) {
 }
 
 /** Bloc nutrition affiché : instantané, puis saisies du téléphone pas encore accusées (affichage optimiste). */
-export function modeleAlim(snap, actions, T) {
+/** `extra` : produits Yazio choisis sur ce téléphone et pas encore au catalogue de l'instantané (D88). */
+export function modeleAlim(snap, actions, T, extra = []) {
   const N0 = snap && snap.nutrition;
   if (!N0) return null;
   if (N0.error) return { erreur: N0.error };
   const N = JSON.parse(JSON.stringify(N0));
+  const connus = new Set((N.foods || []).map(f => f.yz).filter(Boolean));
+  N.foods = [...(N.foods || []), ...(extra || []).filter(f => f && f.yz && !connus.has(f.yz))];
   for (const d of N.days) d.totalSeul = d.eaten != null && !items(d).length;
   N.attente = 0;
   for (const a of actions || []) {
@@ -183,8 +193,11 @@ export function fusionner(actions, a) {
 }
 
 /** Saisie qui remet un aliment retiré (« Annuler ») : nouvel ajout de l'appli, mêmes quantités ou mêmes valeurs. */
-export function remise(it, date, meal, uid) {
-  if (it.food_id != null && it.amount) return { op: 'add', uid, date, meal, food_id: it.food_id, amount: it.amount, serving_name: it.serving_name ?? null, serving_qty: it.serving_qty ?? null, label: it.name };
+export function remise(it, date, meal, uid, N) {
+  const q = { amount: it.amount, serving_name: it.serving_name ?? null, serving_qty: it.serving_qty ?? null, label: it.name };
+  if (typeof it.food_id === 'number' && it.amount) return { op: 'add', uid, date, meal, food_id: it.food_id, ...q };
+  const f = it.food_id != null && it.amount && N ? aliment(N, it.food_id) : null;  // produit Yazio choisi ici (D88)
+  if (f) return { op: 'add', uid, date, meal, ...refAliment(f), ...q };
   const p = { op: 'add', uid, date, meal, name: it.name, kcal: it.kcal ?? 0, label: it.name };
   for (const c of ['protein_g', 'carb_g', 'fat_g', 'fiber_g']) if (it[c] != null) p[c] = it[c];
   if (it.amount) p.amount = it.amount;
@@ -339,7 +352,20 @@ export function vueAlim(N, st, T, { dicter = '', yazio = '' } = {}) {
 // st : {date, meal, q, food (id) | rapide, cible (aliment édité : {id|uid}), unite ('' = g/ml, sinon nom de portion),
 //       qte (texte), champs rapides : nom, kcal, p, g, l}
 export const lireNombre = v => { const n = parseFloat(String(v ?? '').replace(',', '.').replace(/\s/g, '')); return Number.isFinite(n) ? n : null; };
-const foodDe = (N, id) => (N.foods || []).find(f => f.id === id) || null;
+/** Aliment par identifiant : numéro du PC, ou « yz:<produit> » pour un produit Yazio choisi sur ce téléphone (D88),
+ * retrouvé aussi une fois arrivé au catalogue de l'instantané sous son numéro. */
+export function aliment(N, id) {
+  if (id == null || !N) return null;
+  const F = N.foods || [];
+  return F.find(f => f.id === id) || (typeof id === 'string' && id.startsWith('yz:') ? F.find(f => f.yz === id.slice(3)) : null) || null;
+}
+const foodDe = aliment;
+/** Référence d'un aliment dans une saisie : son numéro, ou la fiche du produit Yazio que le PC créera. */
+export function refAliment(f) {
+  if (typeof f.id === 'number') return { food_id: f.id };
+  const { yz, name, producer, unit, kcal, protein_g, carb_g, fat_g, fiber_g, servings } = f;
+  return { yazio_food: { yz, name, producer: producer ?? null, unit, kcal, protein_g: protein_g ?? null, carb_g: carb_g ?? null, fat_g: fat_g ?? null, fiber_g: fiber_g ?? null, servings: servings || [] } };
+}
 
 /** Source du champ « Rechercher un aliment » (composant commun) : les aliments les plus utilisés quand le champ est
  * vide, sinon la recherche ; « Saisie rapide « … » » quand aucun nom ne correspond exactement. */
@@ -350,7 +376,7 @@ export function sourceAliments(N, q) {
     ...r, titre: 'Habituels',
     items: r.items.map(f => ({ id: f.id, lib: f.name, sous: `${f.producer ? f.producer + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${f.unit === 'ml' ? 'ml' : 'g'}` })),
     vide: !F.length ? 'Aucun aliment enregistré pour l’instant : tape son nom pour une saisie rapide.'
-      : `Aucun aliment connu ne correspond à « ${t} ». La liste contient les ${F.length} aliments les plus utilisés ces 4 derniers mois : « Saisie rapide » l’ajoute avec ses kcal.`,
+      : `Aucun aliment de ton historique ne correspond à « ${t} ». Cherche-le dans Yazio, ou fais une saisie rapide avec ses kcal.`,
     creer: n => `Saisie rapide « ${n} »`,
   };
 }
@@ -374,23 +400,36 @@ export function rapideValide(st) {
 }
 const selRepas = st => `<label for="al-meal">Repas</label><select id="al-meal" data-al="meal">${REPAS.map(m => `<option value="${m}"${m === st.meal ? ' selected' : ''}>${REPAS_LIB[m]}</option>`).join('')}</select>`;
 
-export function fenSaisie(N, st, T) {
+/** Recherche dans toute la base Yazio (D88). mode : 'ok' (appli Android connectée), 'hors' (pas connectée), 'absent'. */
+export function blocYazio(st, mode, act = 'al', attr = '') {
+  if (mode === 'absent') return '<p class="texte-doux al-yz-note">La recherche dans toute la base Yazio demande l’appli Android.</p>';
+  if (mode !== 'ok') return '<p class="texte-doux al-yz-note">Pour chercher dans toute la base Yazio, connecte Yazio dans les réglages. <button type="button" class="btn btn-discret btn-petit" data-act="yz-ouvrir">Réglages</button></p>';
+  const y = st.yz || {}, charge = y.etat === 'charge';
+  let h = `<button type="button" class="btn btn-secondaire btn-large al-yz-btn" data-act="${act}-yz"${attr}${charge || y.choix ? ' disabled' : ''}>${charge ? 'Recherche dans Yazio…' : 'Chercher dans Yazio'}</button>`;
+  if (y.erreur) h += `<p class="alerte" role="alert">${esc(y.erreur)}</p>`;
+  if (y.etat === 'ok' && !y.items.length) h += `<p class="texte-doux" role="status">Rien trouvé dans Yazio pour « ${esc(y.q)} ». Essaie un autre mot.</p>`;
+  if (y.items && y.items.length) {
+    h += `<h4 class="dt-g">Dans Yazio · « ${esc(y.q)} »</h4><ul class="dt-liste al-yz">` + y.items.map(x => `<li class="dt-l"><button type="button" class="dt-ed" data-act="${act}-yz-pick"${attr} data-p="${esc(x.yz)}"${y.choix ? ' disabled' : ''}><span class="n">${esc(x.name)}</span><span class="k">${y.choix === x.yz ? '…' : `${kc(x.kcal)} kcal`}</span><span class="q">${x.producer ? esc(x.producer) + ' · ' : ''}pour 100 ${x.unit}</span></button></li>`).join('') + '</ul>';
+  }
+  return h;
+}
+
+export function fenSaisie(N, st, T, yazio = 'absent') {
   const quand = titreJour(st.date, T);
   const edit = !!st.cible;
-  const revue = st.revue != null ? '<button type="button" class="btn btn-secondaire" data-act="al-dt-retour">‹ Retour à la liste dictée</button>' : '';
-  const valider = st.revue != null ? 'Valider' : 'Enregistrer';
   const pied = '<div class="act col">' + (edit ? '<button type="button" class="btn btn-danger btn-large" data-act="al-suppr">Retirer du repas</button>' : '') + '</div>';
   if (st.rapide) {
     const champ = (k, lib, mode) => `<div><label for="al-${k}">${lib}</label><input type="text" id="al-${k}" data-al="${k}" inputmode="${mode}" value="${esc(st[k] ?? '')}" autocomplete="off"></div>`;
     return `<h3 id="fen-titre">${edit ? 'Modifier' : 'Saisie rapide'} · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}${edit ? '' : ' · aliment absent de la liste'}</div><div class="fm">` +
       `${champ('nom', 'Nom', 'text')}${champ('kcal', 'Énergie (kcal)', 'decimal')}<div class="ln">${champ('p', 'Protéines (g)', 'decimal')}${champ('g', 'Glucides (g)', 'decimal')}${champ('l', 'Lipides (g)', 'decimal')}</div>${selRepas(st)}` +
-      `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>${valider}</button>${revue}${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
+      `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${rapideValide(st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Retour à la liste</button>'}</div></div>` + pied;
   }
   const f = foodDe(N, st.food);
   if (!f) {
     return `<h3 id="fen-titre">Ajouter · ${REPAS_LIB[st.meal]}</h3><div class="m">${quand}</div>` +
       `<div class="fm">${champ('al-q', { etiquette: 'Rechercher un aliment', placeholder: 'riz, skyr, banane…', valeur: st.q || '', ouvert: true })}</div>` +
-      `<div class="act col"><button type="button" class="btn btn-secondaire btn-large" data-act="al-rapide">Saisie rapide (nom et kcal)</button>${revue}</div>`;
+      `<div class="act col al-yz-bloc">${blocYazio(st, yazio)}</div>` +
+      `<div class="act col"><button type="button" class="btn btn-secondaire btn-large" data-act="al-rapide">Saisie rapide (nom et kcal)</button></div>`;
   }
   const u = f.unit === 'ml' ? 'ml' : 'g';
   const unites = [['', u], ...(f.servings || []).map(s => [s.name, `${portionLib(s.name)} · ${nombre(s.amount)} ${u}`])];
@@ -398,7 +437,7 @@ export function fenSaisie(N, st, T) {
     (unites.length > 1 ? `<label>Unité</label><div class="seg al-un" role="group" aria-label="Unité">${unites.map(([k, l]) => `<button type="button" data-act="al-unite" data-u="${esc(k)}" class="${k === (st.unite || '') ? 'on' : ''}" aria-pressed="${k === (st.unite || '')}">${esc(l)}</button>`).join('')}</div>` : '') +
     `<label for="al-qte">Quantité${st.unite ? '' : ` (${u})`}</label><div class="al-qte"><button type="button" class="btn btn-secondaire" data-act="al-pm" data-d="-1" aria-label="Moins">−</button><input type="text" id="al-qte" data-al="qte" inputmode="decimal" value="${esc(st.qte ?? '')}" autocomplete="off"><button type="button" class="mu-pm pl" data-act="al-pm" data-d="1" aria-label="Plus">+</button></div>` +
     `<div class="al-ap" id="al-ap" role="status">${texteApercu(N, st)}</div>${selRepas(st)}` +
-    `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>${valider}</button>${revue}${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
+    `<div class="act col"><button type="button" class="btn btn-principal btn-large" data-act="al-ok"${apercuSaisie(N, st) ? '' : ' disabled'}>Enregistrer</button>${edit ? '' : '<button type="button" class="btn btn-secondaire" data-act="al-liste">‹ Autre aliment</button>'}</div></div>` + pied;
 }
 
 /** Pas du « − / + » : 10 g ou 10 ml, une demi-portion. */
@@ -440,6 +479,6 @@ export function payloadSaisie(N, st, uid) {
   const a = apercuSaisie(N, st), f = foodDe(N, st.food);
   if (!a) return null;
   const p = { ...base, amount: a.amount, serving_name: st.unite || null, serving_qty: st.unite ? lireNombre(st.qte) : null, label: f.name };
-  if (!st.cible) p.food_id = f.id;
+  if (!st.cible) Object.assign(p, refAliment(f));
   return p;
 }
