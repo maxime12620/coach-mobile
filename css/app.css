@@ -265,12 +265,22 @@ select option { color: #2E2D31; background: #FFFFFF; }
   border: 0; border-radius: var(--r-pilule); background: transparent; color: var(--c-texte-doux); font: 700 var(--t-14)/1.2 var(--police-texte);
 }
 .indic span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.indic i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.indic i { display: inline-flex; flex: none; width: 16px; height: 16px; }
+.indic svg, .btn-sync svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.indic .ico-point { stroke: none; fill: currentColor; }
+/* D90 : flèches qui tournent pendant une synchro et tant qu'un envoi attend son accusé ; coche verte une fois accusé */
+.ico-tourne { animation: tourne 1s linear infinite; transform-origin: 50% 50%; }
+@keyframes tourne { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .ico-tourne { animation: none; } }
+.indic-coche { color: var(--c-succes-texte); background: var(--c-succes-clair); }
+.ico-coche { animation: coche-in var(--duree) ease-out; }
+@keyframes coche-in { from { transform: scale(.4); opacity: 0; } }
+.btn-sync:disabled { opacity: 1; cursor: progress; }
+.btn.btn-sync-ok, .btn.btn-sync-ok:hover { color: var(--c-succes-texte); border-color: var(--c-succes); background: var(--c-succes-clair); }
 .indic:hover, .indic[aria-pressed="true"] { background: var(--c-surface-2); }
 .indic-ok { color: var(--c-succes-texte); }
 .indic-local { color: var(--c-texte-doux); background: var(--c-surface-2); }
 .indic-attente { color: var(--c-texte-doux); }
-.indic-attente i { animation: pulse 1.2s ease-in-out infinite; }
 .indic-envoye { color: var(--c-info-texte); background: var(--c-info-clair); }
 .indic-retard { color: var(--c-alerte-texte); background: var(--c-alerte-clair); }
 .indic-refuse { color: var(--c-danger); background: var(--c-danger-clair); }
@@ -438,10 +448,14 @@ main { max-width: 680px; margin: 0 auto; padding: var(--e-3) var(--e-4) var(--e-
 /* glisser-déposer */
 #vue [data-i] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .glisse, .glisse * { cursor: grabbing !important; user-select: none; }
-body.glisse, html:has(body.glisse) { overflow-x: hidden; }
+/* clip et non hidden : hidden ferait de body un conteneur de défilement et décrocherait l'en-tête collant */
+body.glisse, html:has(body.glisse) { overflow-x: clip; }
 .cible { outline: 2px dashed var(--c-primaire); outline-offset: 1px; }
 .orig { outline: 2px dashed var(--c-texte-doux); outline-offset: -2px; opacity: .45; }
-.fant2 { position: fixed; z-index: 20; margin: 0; pointer-events: none; opacity: .85; background: var(--c-surface); box-shadow: var(--ombre-haute); }
+.fant2 { position: fixed; z-index: 20; margin: 0; pointer-events: none; opacity: .95; background: var(--c-surface); box-shadow: var(--ombre-haute); border-radius: var(--r-champ); transform: scale(1.04); transition: transform var(--duree); }
+.depot-ok { background: var(--c-primaire-clair); box-shadow: inset 3px 0 0 var(--c-primaire); }
+.depot-ok.cible, .depot-ok .cible { outline-width: 3px; }
+body.glisse { overscroll-behavior: none; touch-action: none; }
 .fcase { margin: 2px 0; border: 2px dashed var(--c-primaire); border-radius: var(--r-champ); background: var(--c-primaire-clair); }
 .apercu { position: fixed; z-index: 19; margin: 0; pointer-events: none; opacity: .6; outline: 2px dashed var(--c-primaire); outline-offset: -2px; background: var(--c-surface); }
 .bulle { position: fixed; z-index: 21; max-width: calc(100vw - 16px); padding: var(--e-1) var(--e-2); border-radius: var(--r-champ); background: var(--c-primaire); color: var(--c-sur-primaire); font-size: var(--t-12); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }

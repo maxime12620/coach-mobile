@@ -493,6 +493,15 @@ export function opInterversion(M, a, b) {
   if (!deplacable(M, a) || !deplacable(M, b) || a.id === b.id) return null;
   return { type: 'swap_sessions', payload: { a_id: a.id, b_id: b.id } };
 }
+// Glisser-déposer (D90) : lâcher une séance sur un jour. Jour qui porte une séance déplaçable (ou la séance `sur`
+// visée du doigt) : interversion ; sinon déplacement. null : jour passé, même jour ou séance non déplaçable.
+export function opDepot(M, s, d, sur = null) {
+  if (!deplacable(M, s) || !d || d < M.T || d === s.d) return null;
+  const b = sur && sur.id !== s.id && sur.d === d && deplacable(M, sur) ? sur : M.S.find(x => x.d === d && x.id !== s.id && deplacable(M, x));
+  return b ? opInterversion(M, s, b) : opDeplacement(M, s, d);
+}
+// Jours où la séance peut être lâchée (surlignés pendant le glisser).
+export const joursDepot = (M, s, jours) => (jours || []).filter(d => !!opDepot(M, s, d));
 // Annulation d'un déplacement déjà parti : le mouvement inverse (une interversion s'annule par elle-même).
 export function opInverse(op) {
   if (!op) return null;

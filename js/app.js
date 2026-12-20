@@ -2,7 +2,7 @@
 import * as C from './crypto.js';
 import * as ST from './store.js';
 import * as GH from './github.js';
-import { construire, semaineCourante, esc, fk, jl, jlong, addD, opDeplacement, opInterversion, opInverse, nouvellesAlertes, muKind, remplacerOuAjouter } from './plan.js';
+import { construire, semaineCourante, esc, fk, jl, jlong, addD, deplacable, opDeplacement, opInterversion, opDepot, opInverse, nouvellesAlertes, muKind, remplacerOuAjouter } from './plan.js';
 import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
 import * as AL from './alim.js';
@@ -35,6 +35,8 @@ const E = {
   edition: false, editionJour: false,
   vue: 'jour', onglet: null, cur: -1, saisie: {}, saisieJour: null,
   occupe: false, msg: '', msgErr: false, horsLigne: false, horsLigneForce: false, derniere: null,
+  // indicateur (D90) : coche de fin {texte, fin}, envois accusés depuis la dernière coche, relecture automatique
+  coche: null, acquitte: false, relecture: { cle: '', depuis: 0 },
   ecranPlein: null, // 'reglages' | 'envois' : écrans ouverts depuis l'en-tête, refermés par « ‹ » ou le bouton retour
   // saisie muscu (D68) : brouillons gardés sur le téléphone jusqu'à l'accusé du PC, exercices ajoutés à la main
   mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } },
@@ -102,6 +104,19 @@ async function demanderSynchro(manuel) {
   await sauverActions();
 }
 
+// Sel PBKDF2 propre à ce téléphone (D90) : tiré une fois, gardé, réutilisé pour chaque action. Il voyage dans
+// l'enveloppe (le PC le relit) ; la clé dérivée reste en cache (crypto.js) : plus de dérivation d'une seconde par
+// envoi. L'IV reste neuf à chaque message.
+let selAppareil = null;
+async function sel() {
+  if (selAppareil) return selAppareil;
+  const s = await store.lire('sel');
+  try { if (s) { const u = C.unb64(s); if (u.length === 16) return (selAppareil = u); } } catch (e) { /* illisible : on en tire un autre */ }
+  const u = C.nouveauSel();
+  await store.ecrire('sel', C.b64(u));
+  return (selAppareil = u);
+}
+
 // MOB-04 : une synchro demandée pendant qu'une autre tourne n'est plus ignorée ; elle repart dès la fin de celle-ci
 // (une saisie faite pendant la synchro d'ouverture part donc tout de suite, sans attendre la minuterie).
 const SYNC = ET.planificateur(syncUneFois);
@@ -109,23 +124,31 @@ function synchroniser(manuel) {
   if (!E.cfg) return Promise.resolve();
   return SYNC.lancer(manuel).catch(e => console.error('synchro', e));
 }
+// `manuel` : true (bouton), false/undefined (automatique), 'relecture' (D90 : relecture discrète de l'instantané en
+// attendant un accusé ; ni demande de synchro Garmin, ni indicateur « Mise à jour… », ni re-rendu si rien n'a changé).
 async function syncUneFois(manuel) {
   if (!E.cfg) return;
-  await demanderSynchro(manuel);
-  E.occupe = true; entete(); if (E.ecranPlein === 'envois') rendre();
+  const discret = manuel === 'relecture';
+  let change = !discret;
+  if (!discret) {
+    await demanderSynchro(manuel);
+    E.occupe = true; entete(); if (E.ecranPlein === 'envois') rendre();
+  }
   try {
     // 1. envoi des actions en file
     for (const { id } of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
       await ET.deposer(() => E.actions, id, async a => {
-        const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase);
+        const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase, await sel());
         await E.gh.deposerAction(a.id, JSON.stringify(env));
       });
       await sauverActions();
+      change = true;
       entete();
     }
     // 2. instantané (requête conditionnelle)
     const r = await E.gh.lireInstantane(E.etag);
     if (!r.inchange) {
+      change = true;
       let env;
       try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Données reçues illisibles'); }
       const snap = await C.dechiffrerJSON(env, E.cfg.phrase);
@@ -142,16 +165,20 @@ async function syncUneFois(manuel) {
     const reste = r.quota && r.quota.reste;
     message(reste != null && reste < 500 ? `Limite d’échanges presque atteinte : ${reste} restants pour l’heure` : '');
   } catch (e) {
+    change = true;
     E.horsLigne = e.code === 0;
     if (E.horsLigne) message('');
     else if (e.code === 404 && !E.snap) message('Aucune donnée publiée pour ce profil pour l’instant.', true);
     else message(e.message || 'La mise à jour a échoué.', true);
   } finally {
     E.occupe = false;
+    if (!change) { entete(); return; }
     modele(); rendre();
-    // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
-    if (!E.horsLigne) MAJ.apresSynchro(manuel);
-    envoyerYazio();  // aliments restés en attente (hors ligne au moment de la saisie)
+    if (!discret) {
+      // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
+      if (!E.horsLigne) MAJ.apresSynchro(manuel);
+      envoyerYazio();  // aliments restés en attente (hors ligne au moment de la saisie)
+    }
     // fenêtre de détail ouverte : la rafraîchir, sauf pendant une saisie
     const saisie = c.contains(document.activeElement) && /INPUT|TEXTAREA/.test(document.activeElement.tagName);
     if (ouverte && E.ecran === 'detail' && !saisie) {
@@ -176,6 +203,7 @@ function traiterAcks() {
       else if (b && b.etat === 'envoye') E.mu.brouillons = E.mu.brouillons.filter(x => x !== b);
     }
     if (a.type !== 'sync_request') {
+      if (k.result !== 'conflict') E.acquitte = true;
       E.historique = ET.ajouterHistorique(E.historique, {
         id: a.id, type: a.type, lib: libAction(a), payload: a.payload, created_at: a.created_at, envoye_at: a.envoye_at || null,
         resultat: k.result === 'conflict' ? 'refuse' : 'applique', message: k.message || '', at: k.at || new Date().toISOString(),
@@ -232,7 +260,25 @@ function titreEcran() {
   if (E.vue === 'muscu' && brouillon()) { const b = brouillon(); return MU.libTyp(E.snap, b.typ) || 'Muscu'; }
   return (VUES.find(v => v[0] === E.vue) || VUES[0])[1];
 }
-const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere });
+const cocheActive = () => (E.coche && E.coche.fin > Date.now() ? E.coche.texte : null);
+const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere, coche: cocheActive() });
+// Icônes de l'indicateur (D90) : flèches qui tournent (synchro, accusé attendu), coche verte, point.
+const ICO_SYNC = {
+  tourne: '<svg class="ico-tourne" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-13.7 5.6"/><path d="M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18 3v4h-4"/><path d="M6 21v-4h4"/></svg>',
+  coche: '<svg class="ico-coche" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  point: '<svg class="ico-point" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/></svg>',
+};
+let iconeAvant = null, cocheTm = null;
+function poserCoche() {
+  const r = resume(), t = ET.cocheApres(iconeAvant, r, E.acquitte);
+  if (r.icone !== 'tourne') E.acquitte = false;
+  iconeAvant = r.icone;
+  if (!t) return r;
+  E.coche = { texte: t, fin: Date.now() + ET.APPLIQUE_MS };
+  clearTimeout(cocheTm);
+  cocheTm = setTimeout(() => { E.coche = null; entete(); if (E.ecranPlein === 'envois' && !ouverte) rendre(); }, ET.APPLIQUE_MS + 50);
+  return resume();
+}
 function entete() {
   $('titre').textContent = titreEcran();
   $('retour').hidden = !(E.cfg && (E.ecranPlein || editeurMuscu()));
@@ -240,9 +286,11 @@ function entete() {
   const pr = E.cfg ? PF.prenomDe(E.snap) : '';
   $('profil').textContent = pr; $('profil').hidden = !pr || !!E.ecranPlein || editeurMuscu();
   if (!DEMO) document.title = E.cfg ? PF.titre(E.snap) : 'Coach';
-  const r = resume(), ind = $('indic');
+  const r = poserCoche(), ind = $('indic');
   ind.hidden = !E.cfg;
-  ind.className = 'indic indic-' + r.ton;
+  ind.className = 'indic indic-' + (r.icone === 'coche' ? 'coche' : r.ton);
+  const ico = ind.querySelector('i');
+  if (ico.dataset.icone !== r.icone) { ico.dataset.icone = r.icone; ico.innerHTML = ICO_SYNC[r.icone]; }
   ind.setAttribute('aria-pressed', String(E.ecranPlein === 'envois'));
   ind.setAttribute('aria-label', r.texte + ' : voir les envois');
   if ($('indic-txt').textContent !== r.texte) $('indic-txt').textContent = r.texte;
@@ -277,6 +325,8 @@ function versSemaineCourante() {
 const vide = (texte, bouton) => `<div class="vide"><p>${texte}</p>${bouton || ''}</div>`;
 
 function rendre(defiler) {
+  // pendant un glisser, la vue n'est pas reconstruite (la séance tenue disparaîtrait) : rendu à la fin du geste
+  if (drag && drag.on) { renduDiffere = true; entete(); return; }
   entete(); barreOnglets();
   const vue = $('vue');
   if (!E.cfg || E.ecranPlein === 'reglages') {
@@ -334,6 +384,13 @@ function carteAEnvoyer() {
 
 // ---------- écran « Envois » : ce qui attend, ce qui est parti, ce qui a été pris en compte ou refusé ----------
 const hm = iso => { const d = new Date(iso); return isNaN(d) ? '' : quand(d); };
+// Bouton « Mettre à jour » de l'écran Envois (D90) : flèches qui tournent pendant la synchro, puis coche verte.
+function boutonSync() {
+  const ch = cocheActive();
+  if (E.occupe) return `<button type="button" class="btn btn-secondaire btn-sync" data-act="sync" disabled>${ICO_SYNC.tourne}Mise à jour…</button>`;
+  if (ch) return `<button type="button" class="btn btn-secondaire btn-sync btn-sync-ok" data-act="sync">${ICO_SYNC.coche}${esc(ch)}</button>`;
+  return `<button type="button" class="btn btn-secondaire btn-sync" data-act="sync">${ICO_SYNC.tourne.replace('ico-tourne', 'ico-repos')}Mettre à jour</button>`;
+}
 function ecranEnvois() {
   const opts = { enCours: E.occupe };
   const g = E.snap && E.snap.generated_at ? new Date(E.snap.generated_at) : null;
@@ -344,7 +401,7 @@ function ecranEnvois() {
   else if (E.horsLigne || E.horsLigneForce) h += '<div class="alerte alerte-info" role="status"><p><b>Pas de réseau.</b> Tes saisies sont gardées sur ce téléphone et partiront au retour du réseau.</p></div>';
   else if (E.msg) h += `<p class="texte-doux">${esc(E.msg)}</p>`;
   h += `<div class="carte envois-tete"><div><b>${esc(r.texte)}</b><small>${g && !isNaN(g) ? 'Données ' + quand(g) : 'Pas encore de données'}${gs && !isNaN(gs) ? ' · montre lue ' + quand(gs) : ''}</small></div>` +
-    `<button type="button" class="btn btn-secondaire" data-act="sync"${E.occupe ? ' disabled' : ''}>${E.occupe ? 'Mise à jour…' : 'Mettre à jour'}</button></div>`;
+    boutonSync() + '</div>';
   const enFile = ET.visibles(E.actions).slice().reverse();
   const brouillons = E.mu.brouillons.filter(b => ET.brouillonNonEnvoye(b));
   h += '<h2 class="titre-section">En cours</h2>';
@@ -1500,18 +1557,28 @@ document.addEventListener('keydown', e => {
   }
 });
 
-// ---------- glisser-déposer : souris au-delà de 6 px, tactile après un appui de 300 ms ----------
-let drag = null;
+// ---------- glisser-déposer (D90) : souris au-delà de 6 px ; tactile : appui long de 400 ms sans bouger, puis glisser ----------
+// La séance se soulève (ombre, léger agrandissement, vibration), les jours où elle peut aller se surlignent. Lâcher sur
+// un jour vide : déplacement ; sur un jour qui porte une séance déplaçable : interversion ; ailleurs : rien.
+// Un appui court ouvre toujours la fiche, et la fiche garde « Déplacer » / « Intervertir » (clavier, lecteur d'écran).
+// Si le navigateur reprend la main (pointercancel, fréquent dans la WebView Android après un appui long), le glisser
+// continue avec les événements tactiles.
+const APPUI_LONG_MS = 400, TOLERANCE_APPUI = 10;
+let drag = null, renduDiffere = false;
 const carte = t => t && t.closest ? t.closest('#vue [data-i]') : null;
 function cibleSous(x, y) {
   const el = document.elementFromPoint(x, y); if (!el) return null;
-  const k = el.closest('#vue [data-i]'); if (k && k !== drag.el) return k; if (k) return null;
+  const k = el.closest('#vue [data-i]'); if (k && k !== drag.el) return k;
   return el.closest('#vue [data-day]');
 }
 function opPour(t) {
-  const M = E.M, s = M.S.find(x => x.id === drag.id); if (!s || !t) return null;
-  if (t.dataset.i !== undefined) { const b = M.S[+t.dataset.i]; return b ? opInterversion(M, s, b) : null; }
-  return t.dataset.day ? opDeplacement(M, s, t.dataset.day) : null;
+  const M = E.M, s = M && M.S.find(x => x.id === drag.id); if (!s || !t) return null;
+  if (t.dataset.i !== undefined) {
+    const b = M.S[+t.dataset.i]; if (!b || b.id === s.id) return null;
+    const j = t.closest('[data-day]');
+    return j ? opDepot(M, s, j.dataset.day, b) : opInterversion(M, s, b);  // Aujourd'hui : pas de jour, la séance visée
+  }
+  return t.dataset.day ? opDepot(M, s, t.dataset.day) : null;
 }
 function bulle(op) {
   if (op.type === 'swap_sessions') { const b = E.M.S.find(x => x.id === op.payload.b_id); return 'Intervertir avec ' + (b.sp === 'r' ? b.t : b.lab); }
@@ -1527,60 +1594,106 @@ function viser(t) {
   if (t === drag.t) return; nettoyer(); drag.t = t;
   if (!t) { drag.b.textContent = ''; return; }
   const op = opPour(t); if (!op) { drag.b.textContent = ''; drag.t = null; return; }
-  drag.op = op; t.classList.add('cible');
-  if (op.type === 'swap_sessions') {
-    const o = t.cloneNode(true), r = drag.r; o.classList.remove('cible'); o.classList.add('apercu');
+  drag.op = op;
+  // la cible visible : la séance échangée (interversion) ou le jour (déplacement)
+  const vis = op.type === 'swap_sessions' ? (t.dataset.i !== undefined && E.M.S[+t.dataset.i].id === op.payload.b_id ? t : document.querySelector(`#vue [data-i="${E.M.S.findIndex(x => x.id === op.payload.b_id)}"]`)) : (t.closest('[data-day]') || t);
+  drag.t = vis || t; drag.t.classList.add('cible');
+  if (op.type === 'swap_sessions' && vis) {
+    const o = vis.cloneNode(true), r = drag.r; o.classList.remove('cible'); o.classList.add('apercu');
     Object.assign(o.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); document.body.appendChild(o); drag.ov = o;
-  } else {
+  } else if (op.type === 'move_session') {
     const ph = document.createElement('div'); ph.className = 'fcase'; ph.style.height = Math.min(drag.r.height, 60) + 'px';
-    const box = t.querySelector(':scope > div:last-child') || t; box.appendChild(ph); drag.ph = ph;
+    const box = drag.t.querySelector(':scope > div:last-child') || drag.t; box.appendChild(ph); drag.ph = ph;
   }
   drag.b.textContent = bulle(op);
 }
+// Bords de la zone qui défile : sous l'en-tête, au-dessus de la barre d'onglets.
+function bords() {
+  const h = $('haut').getBoundingClientRect().bottom, sel = $('sel');
+  return { haut: h, bas: sel && !sel.hidden ? sel.getBoundingClientRect().top : innerHeight };
+}
 function deplacerA(x, y) {
-  const d = drag; d.g.style.left = (x - d.dx) + 'px'; d.g.style.top = (y - d.dy) + 'px';
-  const bx = Math.min(x + 14, innerWidth - 20); d.b.style.left = Math.max(8, Math.min(bx, innerWidth - d.b.offsetWidth - 8)) + 'px'; d.b.style.top = (y + 22) + 'px';
+  const d = drag; d.px = x; d.py = y;
+  d.g.style.left = (x - d.dx) + 'px'; d.g.style.top = (y - d.dy) + 'px';
+  const bx = Math.min(x + 14, innerWidth - 20); d.b.style.left = Math.max(8, Math.min(bx, innerWidth - d.b.offsetWidth - 8)) + 'px'; d.b.style.top = Math.max(8, y - d.dy - 34) + 'px';
   viser(cibleSous(x, y));
-  const haut = $('haut').offsetHeight + $('sel').offsetHeight;
-  if (y < haut + 30) scrollBy(0, -10); else if (y > innerHeight - 50) scrollBy(0, 10);
+}
+// Défilement automatique près des bords, plus rapide au plus près ; la cible est revue à chaque pas.
+function defilerAuto() {
+  if (!drag || !drag.on) return;
+  const { haut, bas } = bords(), y = drag.py, zone = 56;
+  const v = y < haut + zone ? -Math.ceil((haut + zone - y) / 4) : y > bas - zone ? Math.ceil((y - (bas - zone)) / 4) : 0;
+  if (v) { scrollBy(0, Math.max(-18, Math.min(18, v))); viser(cibleSous(drag.px, drag.py)); }
+  drag.raf = requestAnimationFrame(defilerAuto);
 }
 function commencer() {
   const d = drag, r = d.el.getBoundingClientRect(); d.on = true; d.r = r; d.dx = d.x - r.left; d.dy = d.y - r.top;
-  d.g = d.el.cloneNode(true); d.g.classList.add('fant2'); Object.assign(d.g.style, { width: r.width + 'px', height: r.height + 'px' }); document.body.appendChild(d.g);
+  d.g = d.el.cloneNode(true); d.g.classList.add('fant2'); d.g.removeAttribute('id'); Object.assign(d.g.style, { width: r.width + 'px', height: r.height + 'px' }); document.body.appendChild(d.g);
   d.b = document.createElement('div'); d.b.className = 'bulle'; document.body.appendChild(d.b);
   d.el.classList.add('orig'); document.body.classList.add('glisse');
+  const s = E.M.S.find(x => x.id === d.id);
+  d.jours = [...document.querySelectorAll('#vue [data-day]')].filter(j => opDepot(E.M, s, j.dataset.day));
+  d.jours.forEach(j => j.classList.add('depot-ok'));
   if (navigator.vibrate) try { navigator.vibrate(15); } catch (e) { /* rien */ }
+  d.raf = requestAnimationFrame(defilerAuto);
 }
 function finir() {
   if (!drag) return; clearTimeout(drag.tm);
-  if (drag.on) { nettoyer(); drag.g.remove(); drag.b.remove(); drag.el.classList.remove('orig'); document.body.classList.remove('glisse'); }
+  if (drag.on) {
+    cancelAnimationFrame(drag.raf); nettoyer(); drag.g.remove(); drag.b.remove(); drag.el.classList.remove('orig'); document.body.classList.remove('glisse');
+    drag.jours.forEach(j => j.classList.remove('depot-ok'));
+  }
   drag = null;
+  if (renduDiffere) { renduDiffere = false; rendre(); }
+}
+function lacher() {
+  if (!drag) return; const on = drag.on, op = drag.op; finir();
+  if (!on) return; stopClic = true; setTimeout(() => { stopClic = false; }, 80);
+  if (op) { E.cur = -1; deplacerOuApercu(op); }
 }
 document.addEventListener('pointerdown', e => {
   if (e.button !== 0 || drag || ouverte) return;
   const el = carte(e.target); if (!el || !E.M) return;
-  const s = E.M.S[+el.dataset.i]; if (!s || s.done || s.d < E.M.T) return;
-  drag = { id: s.id, el, x: e.clientX, y: e.clientY, on: false, touch: e.pointerType !== 'mouse' };
-  if (drag.touch) drag.tm = setTimeout(() => { if (drag && !drag.on) { commencer(); deplacerA(drag.x, drag.y); } }, 300);
+  const s = E.M.S[+el.dataset.i]; if (!deplacable(E.M, s)) return;
+  drag = { id: s.id, el, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, on: false, touch: e.pointerType !== 'mouse', tactile: false };
+  if (drag.touch) drag.tm = setTimeout(() => { if (drag && !drag.on) { commencer(); deplacerA(drag.px, drag.py); } }, APPUI_LONG_MS);
 });
 document.addEventListener('pointermove', e => {
-  if (!drag) return;
+  if (!drag || drag.tactile) return;
   if (!drag.on) {
     const m = Math.hypot(e.clientX - drag.x, e.clientY - drag.y);
-    if (drag.touch) { if (m > 8) finir(); return; }
+    if (drag.touch) { if (m > TOLERANCE_APPUI) finir(); return; }  // le doigt bouge avant l'appui long : on défile
     if (m < 6) return; commencer();
   }
   deplacerA(e.clientX, e.clientY);
 });
-document.addEventListener('pointerup', () => {
-  if (!drag) return; const on = drag.on, op = drag.op; finir();
-  if (!on) return; stopClic = true; setTimeout(() => { stopClic = false; }, 80);
-  if (op) { E.cur = -1; deplacerOuApercu(op); }
+document.addEventListener('pointerup', () => { if (drag && !drag.tactile) lacher(); });
+document.addEventListener('pointercancel', () => {
+  if (!drag) return;
+  if (drag.on && drag.touch) { drag.tactile = true; return; }  // le glisser continue au toucher
+  finir();
 });
-document.addEventListener('pointercancel', () => finir());
-document.addEventListener('touchmove', e => { if (drag && drag.on) e.preventDefault(); }, { passive: false });
+// Le défilement de la page est bloqué pendant le glisser ; les événements tactiles prennent le relais au besoin.
+document.addEventListener('touchmove', e => {
+  if (!drag || !drag.on) return;
+  if (e.cancelable) e.preventDefault();
+  if (drag.tactile && e.touches[0]) deplacerA(e.touches[0].clientX, e.touches[0].clientY);
+}, { passive: false });
+document.addEventListener('touchend', () => { if (drag && drag.tactile) lacher(); });
+document.addEventListener('touchcancel', () => { if (drag && drag.tactile) finir(); });
 document.addEventListener('keydown', e => { if (drag && drag.on && e.key === 'Escape') { e.stopPropagation(); finir(); } }, true);
-document.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
+// appui long sur une séance : pas de menu contextuel ni de sélection du navigateur
+document.addEventListener('contextmenu', e => { if (drag || carte(e.target)) e.preventDefault(); });
+
+// Relecture automatique (D90) : tant qu'un accusé est attendu, l'instantané est relu toutes les 20 s (requête
+// conditionnelle : une réponse 304 ne coûte rien), au premier plan et en ligne ; abandon après 30 min sans changement.
+// Indépendant du transport : seul E.gh.lireInstantane est appelé, via la synchro discrète.
+function relectureAuto() {
+  if (!E.cfg) return;
+  const cle = E.etag + '|' + E.actions.map(a => a.id + a.etat).join(',');
+  if (cle !== E.relecture.cle) E.relecture = { cle, depuis: Date.now() };
+  if (ET.relireMaintenant({ actions: E.actions, visible: document.visibilityState === 'visible', enLigne: navigator.onLine && !E.horsLigneForce, occupe: SYNC.occupe, depuisChangement: E.relecture.depuis })) synchroniser('relecture');
+}
 
 // ---------- démarrage ----------
 // Reprise de l'appli (retour au premier plan, déverrouillage, appli Android rouverte) : ce qui attend part tout de
@@ -1635,6 +1748,9 @@ async function demarrer() {
   setInterval(() => {
     if (document.visibilityState === 'visible' && E.cfg && E.actions.some(a => a.etat === 'a_envoyer')) synchroniser();
   }, 60e3);
+  setInterval(relectureAuto, ET.RELECTURE_MS);
+  // clé de chiffrement des envois dérivée d'avance (une fois par lancement) : la première saisie part sans attendre
+  if (E.cfg) setTimeout(() => sel().then(s => C.chiffrer('', E.cfg.phrase, s)).catch(() => {}), 3000);
   document.addEventListener('visibilitychange', () => {
     if (!E.cfg) return;
     // passage en arrière-plan (MOB-05, en partie) : on tente d'envoyer ce qui attend avant que le téléphone se verrouille
@@ -1655,5 +1771,5 @@ async function demarrer() {
   });
 }
 // Accès de test (démo seulement) : simuler la perte de réseau.
-if (DEMO) globalThis.coachDemo = { horsLigne(v) { E.horsLigneForce = !!v; entete(); }, etat: () => E, action: (t, p) => ajouterAction(t, p), synchroniser: () => synchroniser(true) };
+if (DEMO) globalThis.coachDemo = { horsLigne(v) { E.horsLigneForce = !!v; entete(); }, etat: () => E, action: (t, p) => ajouterAction(t, p), synchroniser: () => synchroniser(true), relecture: relectureAuto };
 demarrer();

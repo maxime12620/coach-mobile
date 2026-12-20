@@ -11,6 +11,10 @@
 // GitHub base unique (D80), où un envoi est traité en 1 à 2 min (décision de Maxime, 12/12/2026).
 export const RETARD_MS = 20 * 60e3;
 export const APPLIQUE_MS = 8e3;
+// Relecture automatique de l'instantané tant qu'un accusé est attendu (D90) : toutes les 20 s, appli au premier plan et
+// en ligne seulement ; abandon après 30 min sans aucun changement (PC éteint).
+export const RELECTURE_MS = 20e3;
+export const RELECTURE_ABANDON_MS = 30 * 60e3;
 
 export const LIB = {
   local: 'Pas encore envoyé',
@@ -60,9 +64,15 @@ const pl = (n, s, p) => `${n} ${n > 1 ? p : s}`;
 const hh = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
 /** Indicateur unique de l'en-tête (une ligne). Ne dit jamais « À jour » s'il reste une saisie sur le téléphone, un
- * envoi pas pris en compte ou un refus.
- * @returns {{ texte: string, ton: 'ok'|'local'|'attente'|'envoye'|'retard'|'refuse', nLocal: number, nEnvoye: number, nRefus: number }} */
-export function resumeSynchro({ actions = [], brouillons = [], historique = [], occupe = false, horsLigne = false, erreur = '', derniere = null, maintenant = Date.now() } = {}) {
+ * envoi pas pris en compte ou un refus. `icone` (D90) : flèches qui tournent pendant une synchro et tant qu'un envoi
+ * attend son accusé, coche verte quelques secondes une fois tout accusé (`coche` : texte de la coche), point sinon.
+ * @returns {{ texte: string, ton: 'ok'|'local'|'attente'|'envoye'|'retard'|'refuse', icone: 'tourne'|'coche'|'point', nLocal: number, nEnvoye: number, nRefus: number }} */
+export function resumeSynchro(o = {}) {
+  const r = resumeBrut(o);
+  const icone = r.ton === 'attente' || r.ton === 'envoye' || r.ton === 'retard' ? 'tourne' : r.ton === 'ok' && o.coche ? 'coche' : 'point';
+  return icone === 'coche' ? { ...r, texte: o.coche, icone } : { ...r, icone };
+}
+function resumeBrut({ actions = [], brouillons = [], historique = [], occupe = false, horsLigne = false, erreur = '', derniere = null, maintenant = Date.now() } = {}) {
   const A = visibles(actions);
   const nLocal = A.filter(a => a.etat === 'a_envoyer').length + brouillons.filter(brouillonNonEnvoye).length;
   const env = A.filter(a => a.etat !== 'a_envoyer');
@@ -83,6 +93,22 @@ export function resumeSynchro({ actions = [], brouillons = [], historique = [], 
   if (erreur) return { ...base, texte: 'Échec de mise à jour', ton: 'refuse' };
   const d = ms(derniere);
   return { ...base, texte: d != null ? 'À jour · ' + hh(d) : 'À jour', ton: 'ok' };
+}
+
+/** Coche de fin de synchro (D90) : quand l'indicateur cesse de tourner et que tout est à jour (rien sur le téléphone,
+ * aucun refus). « Pris en compte » si des envois viennent d'être accusés, « À jour » sinon ; null : pas de coche. */
+export function cocheApres(iconeAvant, r, acquitte) {
+  if (iconeAvant !== 'tourne' || !r || r.icone === 'tourne' || r.ton !== 'ok') return null;
+  return acquitte ? 'Pris en compte' : 'À jour';
+}
+
+/** Actions dont le téléphone attend l'accusé dans l'instantané : envoyées, ou demande de synchro Garmin en file. */
+export const attendAccuse = actions => (actions || []).some(a => a.etat === 'envoyee' || a.type === 'sync_request');
+
+/** Relire l'instantané maintenant (D90) ? Seulement si un accusé est attendu, appli visible, en ligne, pas de synchro
+ * en cours, et un changement (instantané ou file d'actions) depuis moins de 30 min. */
+export function relireMaintenant({ actions = [], visible = true, enLigne = true, occupe = false, depuisChangement = 0, maintenant = Date.now() } = {}) {
+  return visible && enLigne && !occupe && attendAccuse(actions) && maintenant - depuisChangement < RELECTURE_ABANDON_MS;
 }
 
 /** Historique des envois (écran « Envois ») : une entrée par action accusée, la plus récente d'abord, 60 au plus. */
