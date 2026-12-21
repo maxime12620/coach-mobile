@@ -9,6 +9,7 @@ import * as AL from './alim.js';
 import * as DT from './dictee-vue.js';
 import { repasDeLHeure, heureDe } from './dictee.js';
 import * as VX from './voix.js';
+import * as IA from './ia.js';
 import * as YZ from './yazio.js';
 import * as PF from './profil.js';
 import * as ET from './etat.js';
@@ -47,6 +48,7 @@ const E = {
   // Yazio (D87) : session du téléphone et aliments pas encore envoyés
   yz: { natif: false, connecte: false, perdu: false, email: '', file: [], erreur: '', occupe: false },
   yzAl: [],  // produits Yazio choisis sur ce téléphone, en attendant le catalogue de l'instantané (D88)
+  ia: { cle: false, res: '', ok: false, occupe: false },  // dictée avec IA (D91) : une clé Groq est enregistrée ici
 };
 
 // ---------- persistance ----------
@@ -1006,7 +1008,7 @@ const selecteurDe = a => {
 function ouvrirDictee(garder, focus) {
   const N = alimN(); if (!N || N.erreur || !dictee(N)) return;
   const a = document.activeElement, sel = !focus && garder && a && c.contains(a) ? selecteurDe(a) : null;
-  E.al.dlg = null; ouvrir(DT.fenDictee(N, E.al.dict, alimT(), { yazio: modeYazio() }), garder); E.ecran = 'dictee';
+  E.al.dlg = null; ouvrir(DT.fenDictee(N, E.al.dict, alimT(), { yazio: modeYazio(), voix: voixDispo() }), garder); E.ecran = 'dictee';
   const cible = focus ? c.querySelector(focus) : sel ? c.querySelector(sel) : null;
   if (cible) cible.focus({ preventScroll: !focus });
   if (focus && cible) cible.scrollIntoView({ block: 'center' });  // au-dessus du pied collant
@@ -1022,7 +1024,7 @@ function majDictee() {
   const d = E.al.dict, N = alimN(); if (!d || !N || N.erreur) return;
   if (!enFrappe()) { redessinDu = false; return ouvrirDictee(true); }
   redessinDu = true;
-  const p = $('dt-partiel'); if (p) p.textContent = d.ecoute ? d.partiel || DT.ecouteTxt(d) : '';
+  const p = $('dt-partiel'); if (p) p.textContent = DT.ligneEcoute(d);
   majTotaux(N, d);
 }
 document.addEventListener('focusout', () => {
@@ -1035,13 +1037,19 @@ function repasParDefaut(d) { if (d.date === alimT()) d.meal = repasDeLHeure(heur
 async function micro(cible, date) {
   const d = E.al.dict, N0 = alimN(); if (!d || !N0 || N0.erreur) return;
   if (arretMicro) { const f = arretMicro; arretMicro = null; return f(); }  // un micro allumé : le toucher l'arrête
-  d.erreur = ''; d.ouverte = null; d.menu = null;
+  if (d.travail) return;  // enregistrement précédent en cours de transcription
+  d.erreur = ''; d.info = ''; d.ouverte = null; d.menu = null;
   // morceau entendu juste avant l'arrêt et pas encore confirmé : gardé dans sa dictée, jamais perdu
   if (d.partiel && d.session) DT.entendu(N0, d, d.session, d.partiel, alimT());
   d.partiel = '';
   if (cible === 'jour') repasParDefaut(d);
   const s = DT.debut(d, cible, date || d.date);
   await sauverDictee();
+  if (cleGroq && !d.sansIA && VX.enregistrementPossible()) return microIA(d, s);
+  return ecouterSansIA(d, s);
+}
+// Dictée du téléphone (D87), continue jusqu'à l'arrêt voulu (D91, voix.js)
+async function ecouterSansIA(d, s) {
   let prov = '';  // dernier morceau gardé sans confirmation à l'arrêt : remplacé si sa version définitive arrive
   const vivant = () => E.al.dict === d && d.session === s;
   const maj = () => { if (dicteeAffichee() && E.al.dict === d) majDictee(); };
@@ -1062,11 +1070,87 @@ async function micro(cible, date) {
       maj();
     },
     erreur: m => { if (E.al.dict === d) { d.erreur = m; maj(); } },
+    info: m => { if (E.al.dict === d && d.info !== m) { d.info = m; maj(); } },
   });
   // fenêtre fermée pendant la demande d'autorisation : le micro ne reste pas ouvert
   if (!dicteeAffichee() || !vivant()) arret(); else if (d.ecoute) arretMicro = arret;
 }
 function couperMicro() { if (arretMicro) { const f = arretMicro; arretMicro = null; f(); } }
+
+// ---------- dictée avec IA (D91) : son enregistré ici, transcrit puis découpé en aliments par Groq ----------
+let cleGroq = null;  // jamais dans l'instantané, les actions, GitHub ni les journaux
+const coffreIA = () => (!DEMO && window.coachNatif && window.coachNatif.coffre) || null;
+const voixDispo = () => VX.disponible() || (!!cleGroq && VX.enregistrementPossible());
+async function chargerCleIA() {
+  try { const c = coffreIA(); cleGroq = (c ? await c.lire('groq') : await store.lire('groq_cle')) || null; }
+  catch (e) { console.error('clé IA illisible'); cleGroq = null; }
+  E.ia.cle = !!cleGroq;
+}
+async function garderCleIA(cle) {
+  const c = coffreIA();
+  if (cle) { if (c) await c.ecrire('groq', cle); else await store.ecrire('groq_cle', cle); }
+  else if (c) await c.effacer('groq'); else await store.ecrire('groq_cle', null);
+  cleGroq = cle || null; E.ia.cle = !!cleGroq;
+}
+async function testerIA() {
+  const champ = $('ia-cle'), nouvelle = champ ? champ.value.trim() : '', cle = nouvelle || cleGroq;
+  const dire = (res, ok) => Object.assign(E.ia, { res, ok });
+  if (!cle) { dire('Colle d’abord ta clé Groq.', false); return rendre(); }
+  if (!/^[\x21-\x7e]{20,200}$/.test(cle)) { dire('Clé invalide : copie-la en entier depuis console.groq.com.', false); return rendre(); }
+  E.ia.occupe = true; dire('Test en cours…', true); rendre();
+  try {
+    await IA.tester(cle);
+    if (nouvelle) await garderCleIA(nouvelle);
+    dire(nouvelle ? 'Clé valide et enregistrée : la dictée passe par l’IA.' : 'Clé valide.', true);
+  } catch (e) { dire(IA.messageIA(e) + (nouvelle ? ' Clé non enregistrée.' : ''), false); }
+  finally { E.ia.occupe = false; rendre(); }
+}
+async function retirerIA() { await garderCleIA(null); Object.assign(E.ia, { res: 'Clé retirée de ce téléphone.', ok: true }); rendre(); }
+
+async function microIA(d, s) {
+  const maj = () => { if (dicteeAffichee() && E.al.dict === d) majDictee(); };
+  let rec;
+  try {
+    rec = await VX.enregistrer({
+      temps: ms => { if (E.al.dict !== d || !d.ecoute) return; d.temps = VX.duree(ms); const p = $('dt-partiel'); if (p) p.textContent = DT.ligneEcoute(d); },
+      fin: (blob, type) => traiterAudio(d, s, blob, type),
+    });
+  } catch (e) {
+    // micro refusé, ou appli Android sans l'autorisation d'enregistrer le son (APK antérieur à D91) : dictée du téléphone
+    d.sansIA = true;
+    if (VX.disponible()) { d.info = `${e.message} Dictée sans IA à la place.`; maj(); return ecouterSansIA(d, s); }
+    d.erreur = `${e.message} Écris ton repas.`; maj(); return;
+  }
+  if (!dicteeAffichee() || E.al.dict !== d || d.session !== s) { rec.arreter(true); return; }  // fenêtre fermée pendant l'autorisation
+  d.ecoute = true; d.temps = VX.duree(0);
+  arretMicro = () => rec.arreter();
+  maj();
+}
+async function traiterAudio(d, s, blob, type) {
+  const vivant = () => E.al.dict === d, maj = () => { if (dicteeAffichee() && vivant()) majDictee(); };
+  d.ecoute = false; d.temps = null; arretMicro = null;
+  if (!vivant()) return;
+  if (!blob || blob.size < 500) { d.info = 'Rien n’a été enregistré.'; return maj(); }
+  d.travail = 'Transcription…'; maj();
+  const N = alimN(), foods = (N && !N.erreur && N.foods) || [], T = alimT();
+  let texte = '';
+  try { texte = await IA.transcrire(cleGroq, blob, { foods, nom: `repas.${VX.extension(type)}` }); }
+  catch (e) {
+    d.travail = ''; d.sansIA = true;
+    d.erreur = `${IA.messageIA(e)} Le son n’a pas pu être transcrit : retouche le micro pour dicter sans IA, ou écris ton repas.`;
+    return maj();
+  }
+  if (!vivant()) return;
+  if (!texte) { d.travail = ''; d.info = 'Rien entendu dans l’enregistrement.'; return maj(); }
+  d.travail = 'Analyse du repas…'; maj();
+  const repas = s.cible === 'jour' ? null : s.cible;
+  const r = await IA.analyserIA(cleGroq, texte, foods, { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD);
+  d.travail = '';
+  const N2 = alimN(); if (!vivant() || !N2 || N2.erreur) return;
+  DT.entenduIA(N2, d, s, texte, r.ia ? r.lignes : null, T);
+  if (!r.ia) { d.info = `${r.erreur} Repas analysé sans IA.`; if (r.code === 'cle') d.sansIA = true; }
+  await sauverDictee(); maj();
+}
 async function enregistrerDictee(N) {
   const d = E.al.dict; if (!d || !d.lignes.length || DT.aCompleter(N, d.lignes)) return;
   couperMicro();
@@ -1103,6 +1187,7 @@ async function agirDictee(a, t, N) {
   if (k && !x) return ouvrirDictee(true);
   switch (a) {
     case 'al-dt-micro': return micro(t.dataset.m || 'jour', t.dataset.date || d.date);
+    case 'al-dt-stop': return couperMicro();
     case 'al-dt-ecrit': {
       const txt = (d.ecrit || '').trim(); if (!txt) return;
       repasParDefaut(d); DT.ecrit(N, d, txt, 'jour', alimT()); d.ecrit = '';
@@ -1353,6 +1438,7 @@ function ecranReglages() {
   return '<div class="reglages">' +
     `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
     DT.sectionYazio(E.yz) +
+    DT.sectionIA(E.ia) +
     sectionRetours() +
     MAJ.sectionReglages() +
     '<section class="reglages-bloc"><h2 class="titre-section">Ce téléphone</h2><p class="texte-doux">Efface les réglages et les saisies gardées sur ce téléphone. Tes données déjà envoyées ne bougent pas.</p>' +
@@ -1404,6 +1490,8 @@ async function effacer() {
   fermerFeuille();
   await store.toutEffacer();
   if (yazio) await yazio.deconnecter();
+  try { await garderCleIA(null); } catch (e) { console.error('clé IA non effacée'); }
+  E.ia.res = '';
   Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null; E.yzAl = [];
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
@@ -1440,6 +1528,8 @@ async function agir(t) {
   if (a === 'yz-ouvrir') return ouvrirEcranPlein('reglages');
   if (a === 'yz-entrer') return entrerYazio();
   if (a === 'yz-sortir') return sortirYazio();
+  if (a === 'ia-tester') return testerIA();
+  if (a === 'ia-retirer') return retirerIA();
   if (a === 'yz-envoyer') { E.yz.erreur = ''; const p = envoyerYazio(); rendre(); return p; }
   switch (a) {
     case 'prec': return montrer(E.cur - 1);
@@ -1733,6 +1823,7 @@ async function demarrer() {
   E.al.dict = await store.lire('dictee') || null;
   E.yzAl = await store.lire('yz_aliments') || [];
   await preparerYazio();
+  await chargerCleIA();
   E.snap = await store.lire('snap') || null;
   E.etag = await store.lire('etag') || null;
   if (E.cfg) E.gh = client(E.cfg);

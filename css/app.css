@@ -868,7 +868,13 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .dt-mic.on, .dt-mic.grand.on { background: var(--c-danger); border-color: var(--c-danger); color: #fff; }
 .dt-mic.on .dt-ico { animation: dt-pouls 1.2s ease-in-out infinite; }
 @keyframes dt-pouls { 50% { opacity: .35; } }
-@media (prefers-reduced-motion: reduce) { .dt-mic.on .dt-ico { animation: none; } }
+/* D91 : pendant l'écoute, le micro pulse et une croix l'arrête (l'écoute ne s'arrête jamais seule) */
+.dt-mic.on { animation: dt-onde 1.4s ease-out infinite; }
+@keyframes dt-onde { from { box-shadow: 0 0 0 0 rgba(195, 10, 29, .45); } to { box-shadow: 0 0 0 12px rgba(195, 10, 29, 0); } }
+.dt-stop { flex: none; width: var(--tactile); height: var(--tactile); display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--c-bordure-forte); border-radius: 999px; background: var(--c-surface); color: var(--c-texte-fort); font-size: 1.5rem; line-height: 1; }
+.dt-info { margin: var(--e-1) 0 0; font-size: var(--t-14); }
+.dt-partiel.dt-travail { font-style: normal; color: var(--c-primaire); }
+@media (prefers-reduced-motion: reduce) { .dt-mic.on .dt-ico, .dt-mic.on { animation: none; } }
 .dt-partiel { min-height: 1.4em; margin: var(--e-2) 0 0; color: var(--c-texte-doux); font-style: italic; font-size: var(--t-14); }
 .dt-rep { margin-top: var(--e-3); border: 1px solid var(--c-bordure); border-radius: var(--r-carte); background: var(--c-surface); }
 .fen h4.dt-rh { display: flex; justify-content: space-between; align-items: baseline; gap: var(--e-2); margin: 0; padding: var(--e-3) var(--e-3) var(--e-1); border: 0; font: 700 var(--t-14) var(--police-titre); color: var(--c-primaire); text-transform: uppercase; letter-spacing: .03em; }

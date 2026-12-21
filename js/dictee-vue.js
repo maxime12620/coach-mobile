@@ -74,11 +74,20 @@ export function entendu(N, d, s, t, T, provisoire = '') {
   relire(N, d, s, T);
 }
 export function ecrit(N, d, t, cible, T) { entendu(N, d, debut(d, cible), t, T); }
+/** Dictée avec IA (D91) : un enregistrement = une dictée. `lignes` : celles de l'IA (format d'analyser), ou null pour
+ * l'analyse locale du texte (IA en panne). */
+export function entenduIA(N, d, s, t, lignes, T) {
+  if (!s) return;
+  s.texte = ajouter(s.texte, t); d.texte = ajouter(d.texte, t);
+  if (Array.isArray(lignes)) s.ia = lignes; else delete s.ia;
+  relire(N, d, s, T);
+}
 
 function relire(N, d, s, T) {
   const repas = s.cible === 'jour' ? null : s.cible, vus = [...s.vus], nouv = [], inc = [];
   let eau = false;
-  for (const x of analyser(s.texte, N.foods || [], { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD)) {
+  const source = Array.isArray(s.ia) ? s.ia : analyser(s.texte, N.foods || [], { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD);
+  for (const x of source) {
     const y = repas ? { ...x, meal: repas, date: s.date } : x;  // micro d'un repas : tout va dans ce repas
     if (y.eau) { eau = true; continue; }
     if (y.incompris) {
@@ -168,6 +177,12 @@ export const saisies = (N, L, uid) => L.filter(x => ligneValide(N, x)).map(x => 
 
 // ---------- rendu ----------
 export const ecouteTxt = d => (d.session && d.session.cible !== 'jour' ? `Je t’écoute pour ${leRepas(d.session.cible)}…` : 'Je t’écoute…');
+/** Ligne d'écoute : texte entendu, ou durée de l'enregistrement (IA), ou étape en cours (transcription, analyse). */
+export function ligneEcoute(d) {
+  if (d.ecoute) return d.temps != null ? `${ecouteTxt(d)} ${d.temps} · touche le micro ou × pour finir` : d.partiel || ecouteTxt(d);
+  return d.travail || '';
+}
+const STOP = '<button type="button" class="dt-stop" data-act="al-dt-stop" aria-label="Arrêter le micro">×</button>';
 export function equivalent(N, x) {
   const f = aliment(N, x.food), a = x.unite ? apercuSaisie(N, x) : null;
   return a ? `= ${nb(Math.round(a.amount * 10) / 10)} ${f.unit === 'ml' ? 'ml' : 'g'}` : '';
@@ -212,7 +227,7 @@ function boite(N, d, date, m, L, o) {
   return `<section class="dt-rep"><h4 class="dt-rh"><span>${lib}${esc(quand)}</span><small id="${idRepas(date, m)}">${L.length ? kcTxt(total(N, L)) : ''}</small></h4>` +
     L.map(x => ligne(N, d, x, o.yazio)).join('') +
     `<div class="dt-fant"><button type="button" class="dt-aj" data-act="al-dt-aj" data-m="${m}" data-date="${date}"><span class="dt-plus" aria-hidden="true">+</span>Ajouter un aliment</button>` +
-    (o.voix ? `<button type="button" class="dt-mic${ec ? ' on' : ''}" data-act="al-dt-micro" data-m="${m}" data-date="${date}" aria-pressed="${ec}" aria-label="${ec ? 'Arrêter le micro' : `Dicter ${leRepas(m)}${esc(quand)}`}">${ICONE}</button>` : '') +
+    (o.voix ? `<button type="button" class="dt-mic${ec ? ' on' : ''}" data-act="al-dt-micro" data-m="${m}" data-date="${date}" aria-pressed="${ec}" aria-label="${ec ? 'Arrêter le micro' : `Dicter ${leRepas(m)}${esc(quand)}`}">${ICONE}</button>${ec ? STOP : ''}` : '') +
     '</div></section>';
 }
 
@@ -237,12 +252,13 @@ export function fenDictee(N, d, T, { voix = disponible(), yazio = 'absent' } = {
   const o = { T, voix, yazio }, L = d.lignes, jour = !!(d.ecoute && d.session && d.session.cible === 'jour');
   let h = '<h3 id="fen-titre">Repas dictés</h3>' +
     `<div class="dt-jour"><b>${esc(titreJour(d.date, T))}</b><span class="dt-tot" id="dt-tot">${kcTxt(total(N, L))}</span>` +
-    (voix ? `<button type="button" class="dt-mic grand${jour ? ' on' : ''}" data-act="al-dt-micro" data-m="" data-date="${d.date}" aria-pressed="${jour}" aria-label="${jour ? 'Arrêter le micro' : 'Dicter la journée'}">${ICONE}</button>` : '') + '</div>';
-  if (voix) h += `<p class="dt-partiel" id="dt-partiel" role="status">${d.ecoute ? esc(d.partiel || ecouteTxt(d)) : L.length ? '' : 'Touche un micro et dis ce que tu as mangé, en une ou plusieurs fois : en haut pour la journée, ou celui d’un repas.'}</p>`;
+    (voix ? `<button type="button" class="dt-mic grand${jour ? ' on' : ''}" data-act="al-dt-micro" data-m="" data-date="${d.date}" aria-pressed="${jour}" aria-label="${jour ? 'Arrêter le micro' : 'Dicter la journée'}">${ICONE}</button>${jour ? STOP : ''}` : '') + '</div>';
+  if (voix) h += `<p class="dt-partiel${d.travail && !d.ecoute ? ' dt-travail' : ''}" id="dt-partiel" role="status">${d.ecoute || d.travail ? esc(ligneEcoute(d)) : L.length ? '' : 'Touche un micro et dis ce que tu as mangé, en une ou plusieurs fois : en haut pour la journée, ou celui d’un repas. Retouche-le (ou ×) quand tu as fini.'}</p>`;
   else {
     h += `<div class="fm dt-ecrit"><label for="dt-txt">Écris ce que tu as mangé, en vrac</label><textarea id="dt-txt" class="dt-txt" rows="3" maxlength="4000" data-dt="ecrit" placeholder="ce midi 150 g de riz et deux œufs, ce soir des pâtes">${esc(d.ecrit || '')}</textarea>` +
       `<button type="button" class="btn btn-secondaire btn-large" data-act="al-dt-ecrit"${(d.ecrit || '').trim() ? '' : ' disabled'}>Ajouter à la liste</button></div>`;
   }
+  if (d.info) h += `<p class="texte-doux dt-info" role="status">${esc(d.info)}</p>`;
   if (d.erreur) h += `<p class="alerte" role="alert">${esc(d.erreur)}</p>`;
   for (const date of [...new Set([d.date, ...L.map(x => x.date)])].sort()) for (const m of ORDRE) {
     const G = L.filter(x => x.date === date && x.meal === m);
@@ -254,6 +270,23 @@ export function fenDictee(N, d, T, { voix = disponible(), yazio = 'absent' } = {
   if ((d.texte || '').trim()) h += `<details class="dt-texte"><summary>Voir le texte dicté</summary><p>${esc(d.texte)}</p></details>`;
   if (L.length || (d.texte || '').trim()) h += '<div class="act"><button type="button" class="btn btn-discret" data-act="al-dt-jeter">Tout effacer</button></div>';
   return h + `<div class="dt-pied" id="dt-pied">${pied(N, d)}</div>`;
+}
+
+// ---------- dictée avec IA (Réglages, D91) ----------
+/** ia : {cle (une clé est enregistrée), res, ok, occupe} */
+export function sectionIA(ia) {
+  let h = '<section class="reglages-bloc"><h2 class="titre-section">Dictée avec IA</h2>' +
+    '<p class="texte-doux">Avec ta clé Groq (gratuite), ta voix est enregistrée jusqu’à ce que tu retouches le micro, transcrite par Whisper, puis découpée en aliments par un modèle de langage. Sont envoyés à Groq : l’audio et le texte du repas, et la liste de tes aliments (noms et portions). La clé reste sur ce téléphone. Sans clé, la dictée du téléphone est utilisée.</p>';
+  if (ia.cle) {
+    h += '<p class="texte-doux">Clé Groq enregistrée sur ce téléphone.</p>' +
+      `<button type="button" class="btn btn-secondaire btn-large" data-act="ia-tester"${ia.occupe ? ' disabled' : ''}>${ia.occupe ? 'Test…' : 'Tester la clé'}</button>` +
+      '<button type="button" class="btn btn-discret" data-act="ia-retirer">Retirer la clé</button>';
+  } else {
+    h += '<label class="champ" for="ia-cle"><span>Clé Groq</span><input type="password" id="ia-cle" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="gsk_…"></label>' +
+      `<button type="button" class="btn btn-principal btn-large" data-act="ia-tester"${ia.occupe ? ' disabled' : ''}>${ia.occupe ? 'Test…' : 'Tester et enregistrer'}</button>` +
+      '<p class="texte-doux"><a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">Créer une clé gratuite</a> (compte Groq), puis colle-la ici.</p>';
+  }
+  return h + `<p class="res${ia.res ? (ia.ok ? ' res-ok' : ' res-ko') : ''}" id="ia-res" role="status">${esc(ia.res || '')}</p></section>`;
 }
 
 // ---------- Yazio (Réglages et onglet Alimentation) ----------

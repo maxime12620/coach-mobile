@@ -35,7 +35,7 @@ const PORTIONS = new Map(Object.entries({
   'cuillere a cafe': CAFE, 'cuilleree a cafe': CAFE, 'cuil a cafe': CAFE, 'c a cafe': CAFE,
   tranche: [['slice', 'piece'], 30], verre: [['glass', 'cup'], 200], tasse: [['cup', 'mug', 'glass'], 200], mug: [['mug', 'cup'], 250], bol: [['bowl'], 300],
   pot: [['pot', 'jar', 'cup', 'container', 'package', 'each', 'piece', 'portion'], 125], portion: [['portion', 'serving'], null], part: [['portion', 'serving', 'slice', 'piece'], null],
-  tartine: [['slice', 'piece'], 40], shaker: [['scoop', 'serving', 'portion'], 30],
+  tartine: [['slice', 'piece'], 40], toast: [['slice', 'piece'], 30], sandwich: [['piece', 'each', 'portion'], 80], shaker: [['scoop', 'serving', 'portion'], 30],
   poignee: [['handful'], 30], assiette: [['plate', 'portion'], 300], barre: [['bar', 'piece', 'each'], null], dose: [['scoop', 'serving', 'portion'], 30], scoop: [['scoop', 'serving', 'portion'], 30],
   piece: [['piece', 'each', 'unit'], null], unite: [['each', 'unit', 'piece'], null], morceau: [['piece', 'slice'], null], carre: [['square', 'piece'], 10],
   canette: [['can'], 330], bouteille: [['bottle'], 500], brique: [['package', 'pack', 'bottle'], null], paquet: [['package', 'pack'], null], sachet: [['package', 'pack', 'bag', 'portion'], null], filet: [['fillet', 'piece', 'portion'], null],
@@ -211,7 +211,8 @@ function distance1(a, b) {  // au plus une lettre d'écart
 function proche(a, b) {
   if (a === b) return 1;
   const c = Math.min(a.length, b.length);
-  if (c >= 4 && (a.startsWith(b) || b.startsWith(a))) return 0.9;
+  // « lait » n'est pas « laitue » : un mot court ne vaut que pour son pluriel ou une lettre de plus
+  if (c >= 4 && (a.startsWith(b) || b.startsWith(a)) && (c >= 5 || Math.max(a.length, b.length) <= 5)) return 0.9;
   if (c >= 4 && son(a) === son(b) && son(a).length >= 3) return 0.85;
   return c >= 5 && a[0] === b[0] && distance1(a, b) ? 0.8 : 0;  // « verre » n'est pas « terre »
 }
@@ -286,6 +287,7 @@ function quantite(f, q) {
 /** Quantité à l'indice i : {i, fin, n, mesure | portion + mot, colle (« une barre protéinée » : pas de « de »)}. */
 function lireQuantite(M, i, ix) {
   const t = M[i];
+  if (t.n == null && i === 0) return portionSeule(M, ix);
   if (t.n == null || t.n <= 0) return null;
   if (i > 0 && M[i - 1].n == null && ix.suites.has(`${singulier(M[i - 1].p)} ${t.p}`)) return null;
   let j = i + 1;
@@ -300,6 +302,15 @@ function lireQuantite(M, i, ix) {
     return { i, fin: j + k, n: t.n, portion, mot: w.map(x => x.o).join(' '), colle: !!(suite && suite.n == null && !DE.has(suite.p)), art: t.art };
   }
   return { i, fin: i + 1, n: t.n, art: t.art };
+}
+/** « tasse de lait », « tranche de jambon » en tête de morceau, sans nombre : une portion (D91). */
+function portionSeule(M) {
+  for (const k of [3, 1]) {
+    if (M.length < k + 2) continue;
+    const w = M.slice(0, k), portion = w.every(x => x.n == null && !x.stop) ? PORTIONS.get([singulier(w[0].p), ...w.slice(1).map(x => x.p)].join(' ')) : null;
+    if (portion && DE.has(M[k].p)) return { i: 0, fin: k, n: 1, portion, mot: w.map(x => x.o).join(' '), colle: false, art: false, seule: true };
+  }
+  return null;
 }
 function nettoyer(M) {
   let a = 0, b = M.length;
@@ -340,6 +351,12 @@ function decouper(M0, ix) {
   return R;
 }
 
+// Plat composé dit à l'oral (D91) : « tartine de chèvre » = pain + chèvre, « sandwich au thon » = pain + thon. Le pain
+// est celui qu'il mange d'habitude (le plus utilisé de sa liste), poids usuel par tartine, toast ou sandwich.
+const COMPOSES = new Map(Object.entries({ tartine: [['slice', 'piece'], 40], toast: [['slice', 'piece'], 30], sandwich: [['__'], 80] }));
+const PAIN = /^(pain|baguette|toast|tartine|biscotte|brioche)/;
+const painHabituel = ix => ix.F.filter(x => PAIN.test(x.nom[0] || '')).sort((a, b) => (b.f.uses || 0) - (a.f.uses || 0))[0] || null;
+
 const EAU = /^eau( (plate|gazeuse|minerale|petillante|du robinet|robinet))?$/;
 const VOLUME_EAU = new Map(Object.entries({ verre: 250, bouteille: 500, gourde: 500, tasse: 200, canette: 330, bol: 300 }));
 
@@ -369,7 +386,19 @@ export function analyser(texte, foods, defaut, decaler) {
         lignes.push({ ...base, texte: dit, eau: true, ml: Math.round(ml), doutes: q && q.mesure ? [] : ['volume estimé'] });
         continue;
       }
-      let T = trouver(ix, dit);
+      const comp = x.q && x.q.mot ? COMPOSES.get(singulier(plier(x.q.mot))) : null;
+      let plat = null;  // aliment de sa liste qui porte le nom du plat composé
+      if (comp && x.avec && motsDits(dit)[0].length) {
+        const E = trouver(ix, ecrire(x.avec)).filter(r => r.couv >= 0.95 && /tartine|toast|sandwich/.test(plier(r.f.name)));
+        if (E.length) { plat = E; dit = ecrire(x.avec); q = { n: q.n }; x.avec = null; }
+        else if (!PAIN.test(motsDits(dit)[0][0] || '')) {  // « tartine chèvre miel » de sa liste : un seul aliment
+          const p = painHabituel(ix), qp = { n: x.q.n, portion: comp, mot: x.q.mot };
+          if (p) { const v = quantite(p.f, qp); lignes.push({ ...base, texte: 'pain', candidats: [p.f.id], food: p.f.id, unite: v.unite, qte: v.qte, doutes: v.doute ? [v.doute] : [], dite: true }); }
+          else lignes.push({ ...base, texte: 'pain', candidats: [], food: null, unite: '', qte: rond(x.q.n * comp[1]), doutes: ['pas dans ta liste'] });
+          q = null; x.avec = null;
+        }
+      }
+      let T = plat || trouver(ix, dit);
       if (x.avec) {  // « une barre protéinée » : le mot de la portion fait partie du nom de l'aliment
         const dit2 = ecrire(x.avec), T2 = trouver(ix, dit2);
         if (!dit || (T2.length && (!T.length || (T2[0].couv >= T[0].couv && T2[0].score > T[0].score))) || (!T.length && x.colle)) { T = T2; dit = dit2; if (!q.mesure) q = { n: q.n }; }
@@ -397,6 +426,27 @@ export function analyser(texte, foods, defaut, decaler) {
   // quantité, une fois avec : une seule ligne, celle dont la quantité est dite
   const vu = k => lignes.some(y => y.dite && y.food != null && `${y.date}|${y.meal}|${y.food}` === k);
   return lignes.filter(x => !(x.food != null && !x.dite && vu(`${x.date}|${x.meal}|${x.food}`)));
+}
+
+/** Quantité donnée par l'IA (D91) pour l'aliment `f` → {unite, qte, doute}, avec les mêmes règles que la dictée locale.
+ * `n` : nombre ou null (non dit) ; `u` : 'g', 'ml', nom d'une portion de l'aliment, ou mot dit (« tasse », « tranche »). */
+export function quantiteDite(f, n, u) {
+  if (n == null) return quantite(f, null);
+  const w = singulier(plier(String(u || '')).trim()), s = (f.servings || []).find(x => plier(x.name) === plier(String(u || '')));
+  if (w === 'g' || w === 'ml') return { unite: '', qte: rond(n), doute: (w === 'ml') !== (f.unit === 'ml') ? 'unité à vérifier' : undefined };
+  if (s) return { unite: s.name, qte: n };
+  if (MESURES.has(w)) return quantite(f, { n, mesure: MESURES.get(w) });
+  const k = [...PORTIONS.keys()].find(p => p === w || p.split(' ')[0] === w.split(' ')[0]);
+  if (k) return quantite(f, { n, portion: PORTIONS.get(k), mot: String(u) });
+  return quantite(f, { n });
+}
+/** « eau », « eau gazeuse » : l'eau du jour, pas un aliment. Volume en ml d'après la quantité dite. */
+export const estEau = t => EAU.test(plier(String(t || '')).trim());
+export function volumeEau(n, u) {
+  const w = singulier(plier(String(u || '')).trim());
+  if (n == null) return 250;
+  if (MESURES.has(w)) return Math.round(n * MESURES.get(w)[1]);
+  return Math.round(n * (VOLUME_EAU.get(w) || 250));
 }
 
 /** Repas par défaut selon l'heure (aucun repas cité) : `h` en heures, minutes comprises (11 h 45 = 11.75). Choix de
