@@ -273,10 +273,11 @@ export function fenDictee(N, d, T, { voix = disponible(), yazio = 'absent' } = {
 }
 
 // ---------- dictée avec IA (Réglages, D91) ----------
-/** ia : {cle (une clé est enregistrée), res, ok, occupe} */
-export function sectionIA(ia) {
-  let h = '<section class="reglages-bloc"><h2 class="titre-section">Dictée avec IA</h2>' +
-    '<p class="texte-doux">Avec ta clé Groq (gratuite), ta voix est enregistrée jusqu’à ce que tu retouches le micro, transcrite par Whisper, puis découpée en aliments par un modèle de langage. Sont envoyés à Groq : l’audio et le texte du repas, et la liste de tes aliments (noms et portions). La clé reste sur ce téléphone. Sans clé, la dictée du téléphone est utilisée.</p>';
+/** ia : {cle (une clé est enregistrée), res, ok, occupe} ; serveur : la dictée IA passe par le serveur (D94) */
+export function sectionIA(ia, { serveur = false } = {}) {
+  let h = '<section class="reglages-bloc"><h2 class="titre-section">Dictée avec IA</h2>';
+  if (serveur) h += '<p class="texte-doux">La dictée avec IA passe par le serveur, avec sa clé Groq : rien à coller ici. Une clé collée ci-dessous ne sert que si le serveur n’en a pas.</p>';
+  else h += '<p class="texte-doux">Avec ta clé Groq (gratuite), ta voix est enregistrée jusqu’à ce que tu retouches le micro, transcrite par Whisper, puis découpée en aliments par un modèle de langage. Sont envoyés à Groq : l’audio et le texte du repas, et la liste de tes aliments (noms et portions). La clé reste sur ce téléphone. Sans clé, la dictée du téléphone est utilisée.</p>';
   if (ia.cle) {
     h += '<p class="texte-doux">Clé Groq enregistrée sur ce téléphone.</p>' +
       `<button type="button" class="btn btn-secondaire btn-large" data-act="ia-tester"${ia.occupe ? ' disabled' : ''}>${ia.occupe ? 'Test…' : 'Tester la clé'}</button>` +

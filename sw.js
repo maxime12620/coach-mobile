@@ -2,10 +2,14 @@
 // Coquille (index.html, js, css…) : réseau d'abord, copie mise en cache à chaque réponse ; repli sur le cache si le
 // réseau manque ou tarde (hors ligne garanti). Les appels à api.github.com ne passent jamais par ici (autre origine).
 // Changer VERSION à chaque publication : les anciens caches sont purgés à l'activation.
-const VERSION = 'coach-mobile-v27';
+// Base d'aliments embarquée (D94, ~3 Mo) : à part, dans DONNEES, mise en cache à sa première lecture (pas à
+// l'installation) puis servie depuis le cache ; gardée d'une version à l'autre tant que son nom (daté) ne change pas.
+const VERSION = 'coach-mobile-v28';
+const DONNEES = 'coach-donnees';
+const FICHIERS_DONNEES = ['data/aliments-20261221.dat'];  // = FICHIER de js/base-aliments.js
 const COQUILLE = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/crypto.js', 'js/store.js', 'js/github.js', 'js/plan.js', 'js/vues.js', 'js/muscu.js', 'js/analyse.js', 'js/alim.js', 'js/dictee.js', 'js/dictee-vue.js', 'js/voix.js', 'js/ia.js', 'js/yazio.js', 'js/profil.js', 'js/etat.js', 'js/ui.js', 'js/recherche.js', 'js/propositions.js', 'js/serveur.js',
+  'js/app.js', 'js/crypto.js', 'js/store.js', 'js/github.js', 'js/plan.js', 'js/vues.js', 'js/muscu.js', 'js/analyse.js', 'js/alim.js', 'js/dictee.js', 'js/dictee-vue.js', 'js/voix.js', 'js/ia.js', 'js/yazio.js', 'js/profil.js', 'js/etat.js', 'js/ui.js', 'js/recherche.js', 'js/propositions.js', 'js/serveur.js', 'js/base-aliments.js',
   'fonts/exo2-600.woff2', 'fonts/exo2-700.woff2', 'fonts/texte-400.woff2', 'fonts/texte-700.woff2',
   'icons/icone-192.png', 'icons/icone-512.png', 'icons/icone-180.png', 'icons/icone-maskable-512.png',
 ];
@@ -16,13 +20,27 @@ self.addEventListener('install', e => {
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  const garder = new Set(FICHIERS_DONNEES.map(f => new URL(f, self.registration.scope).href));
+  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== DONNEES).map(k => caches.delete(k))))
+    .then(() => caches.open(DONNEES)).then(c => c.keys().then(rs => Promise.all(rs.filter(r => !garder.has(r.url)).map(r => c.delete(r)))))
+    .then(() => self.clients.claim()));
 });
+const estDonnee = url => FICHIERS_DONNEES.some(f => url.href === new URL(f, self.registration.scope).href);
 
 self.addEventListener('fetch', e => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (estDonnee(url)) {  // fichier daté, jamais modifié : le cache d'abord
+    e.respondWith(caches.open(DONNEES).then(async c => {
+      const hit = await c.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const r = await fetch(req);
+      if (r.ok && r.type === 'basic') await c.put(req, r.clone());
+      return r;
+    }));
+    return;
+  }
   const nav = req.mode === 'navigate';
   // navigation : une seule entrée « index.html », quels que soient les paramètres (?demo=1…)
   const cle = nav ? new URL('index.html', self.registration.scope).href : req;

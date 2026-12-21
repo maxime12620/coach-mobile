@@ -17,6 +17,7 @@ import * as ET from './etat.js';
 import * as MAJ from './maj.js';
 import { pastille, ICONES } from './ui.js';
 import * as RC from './recherche.js';
+import * as BA from './base-aliments.js';
 import * as PR from './propositions.js';
 import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
@@ -49,8 +50,9 @@ const E = {
   al: { date: null, onglet: 'jour', pourquoi: false, fen: '7', dlg: null, annuler: {}, dict: null },
   // Yazio (D87) : session du téléphone et aliments pas encore envoyés
   yz: { natif: false, connecte: false, perdu: false, email: '', file: [], erreur: '', occupe: false },
-  yzAl: [],  // produits Yazio choisis sur ce téléphone, en attendant le catalogue de l'instantané (D88)
-  ia: { cle: false, res: '', ok: false, occupe: false },  // dictée avec IA (D91) : une clé Groq est enregistrée ici
+  yzAl: [],  // aliments choisis hors catalogue (Yazio D88, base ouverte D94), en attendant le catalogue de l'instantané
+  // dictée avec IA (D91) : une clé Groq est enregistrée ici ; serveur (D94) : false si le serveur n'a pas de clé
+  ia: { cle: false, res: '', ok: false, occupe: false, serveur: null },
 };
 
 // ---------- persistance ----------
@@ -937,10 +939,10 @@ function saisieMuscu(t, change) {
 // ---------- alimentation (D78) ----------
 const alimT = () => (E.M && E.M.T) || aujourdhui();
 const alimN = () => AL.modeleAlim(E.snap, E.actions, alimT(), E.yzAl);
-// Produits Yazio choisis ici : oubliés dès que l'instantané les connaît (les saisies en attente les y retrouvent).
+// Aliments choisis ici hors catalogue : oubliés dès que l'instantané les connaît (les saisies en attente les y retrouvent).
 function elaguerYzAl() {
-  const F = (E.snap && E.snap.nutrition && E.snap.nutrition.foods) || [], connus = new Set(F.map(f => f.yz).filter(Boolean));
-  const garde = E.yzAl.filter(f => !connus.has(f.yz));
+  const F = (E.snap && E.snap.nutrition && E.snap.nutrition.foods) || [], connus = new Set(F.map(AL.cleAliment).filter(Boolean));
+  const garde = E.yzAl.filter(f => !connus.has(AL.cleAliment(f)));
   if (garde.length === E.yzAl.length) return Promise.resolve();
   E.yzAl = garde; return store.ecrire('yz_aliments', garde);
 }
@@ -1096,7 +1098,7 @@ async function micro(cible, date) {
   if (cible === 'jour') repasParDefaut(d);
   const s = DT.debut(d, cible, date || d.date);
   await sauverDictee();
-  if (cleGroq && !d.sansIA && VX.enregistrementPossible()) return microIA(d, s);
+  if (iaDispo() && !d.sansIA && VX.enregistrementPossible()) return microIA(d, s);
   return ecouterSansIA(d, s);
 }
 // Dictée du téléphone (D87), continue jusqu'à l'arrêt voulu (D91, voix.js)
@@ -1131,7 +1133,10 @@ function couperMicro() { if (arretMicro) { const f = arretMicro; arretMicro = nu
 // ---------- dictée avec IA (D91) : son enregistré ici, transcrit puis découpé en aliments par Groq ----------
 let cleGroq = null;  // jamais dans l'instantané, les actions, GitHub ni les journaux
 const coffreIA = () => (!DEMO && window.coachNatif && window.coachNatif.coffre) || null;
-const voixDispo = () => VX.disponible() || (!!cleGroq && VX.enregistrementPossible());
+// D94 : avec le transport serveur, la dictée IA passe par le serveur (sa clé Groq) ; sinon la clé collée ici
+const iaServeur = () => parServeur() && E.ia.serveur !== false;
+const iaDispo = () => iaServeur() || !!cleGroq;
+const voixDispo = () => VX.disponible() || (iaDispo() && VX.enregistrementPossible());
 async function chargerCleIA() {
   try { const c = coffreIA(); cleGroq = (c ? await c.lire('groq') : await store.lire('groq_cle')) || null; }
   catch (e) { console.error('clé IA illisible'); cleGroq = null; }
@@ -1184,9 +1189,17 @@ async function traiterAudio(d, s, blob, type) {
   if (!blob || blob.size < 500) { d.info = 'Rien n’a été enregistré.'; return maj(); }
   d.travail = 'Transcription…'; maj();
   const N = alimN(), foods = (N && !N.erreur && N.foods) || [], T = alimT();
-  let texte = '';
-  try { texte = await IA.transcrire(cleGroq, blob, { foods, nom: `repas.${VX.extension(type)}` }); }
-  catch (e) {
+  let texte = '', via = iaServeur() ? { serveur: E.gh } : {};
+  const transcrire = () => IA.transcrire(cleGroq, blob, { foods, nom: `repas.${VX.extension(type)}`, ...via });
+  try {
+    try { texte = await transcrire(); }
+    catch (e) {
+      if (!(via.serveur && e.code === 'absent')) throw e;
+      E.ia.serveur = false; via = {};  // serveur sans clé Groq : la clé de ce téléphone, s'il y en a une
+      if (!cleGroq) throw e;
+      texte = await transcrire();
+    }
+  } catch (e) {
     d.travail = ''; d.sansIA = true;
     d.erreur = `${IA.messageIA(e)} Le son n’a pas pu être transcrit : retouche le micro pour dicter sans IA, ou écris ton repas.`;
     return maj();
@@ -1195,8 +1208,9 @@ async function traiterAudio(d, s, blob, type) {
   if (!texte) { d.travail = ''; d.info = 'Rien entendu dans l’enregistrement.'; return maj(); }
   d.travail = 'Analyse du repas…'; maj();
   const repas = s.cible === 'jour' ? null : s.cible;
-  const r = await IA.analyserIA(cleGroq, texte, foods, { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD);
+  const r = await IA.analyserIA(cleGroq, texte, foods, { date: s.date, meal: repas || d.meal, aujourdhui: T }, addD, via);
   d.travail = '';
+  if (r.nouveaux && r.nouveaux.length) await retenirAliments(r.nouveaux);  // fiches de la base proposées par le serveur
   const N2 = alimN(); if (!vivant() || !N2 || N2.erreur) return;
   DT.entenduIA(N2, d, s, texte, r.ia ? r.lignes : null, T);
   if (!r.ia) { d.info = `${r.erreur} Repas analysé sans IA.`; if (r.code === 'cle') d.sansIA = true; }
@@ -1417,6 +1431,44 @@ function saisieAlim(t) {
 }
 // Champs de recherche (composant commun, js/recherche.js) : ajout d'exercice, choix d'un aliment.
 const SANS = { items: [], autres: 0, total: 0, exact: true, vide: '' };
+// D94 : base d'aliments embarquée, chargée à la première recherche ; base complète du serveur quand il répond.
+let baseAl = null, baseEtat = '', dernierQ = '';
+const enLigne = new Map();  // requête repliée → { etat, items }
+let minuterieEnLigne = null;
+const rafraichirAliments = () => { RC.rafraichir('al-q'); RC.rafraichir('dt-q'); };
+function chargerBase() {
+  if (baseAl || baseEtat === 'charge') return;
+  baseEtat = 'charge';
+  BA.charger().then(b => { baseAl = b; baseEtat = ''; }, e => { console.error('base d’aliments', e); baseEtat = 'erreur'; })
+    .then(rafraichirAliments);
+}
+function chercherEnLigne(q) {
+  const k = RC.plier(q);
+  if (!parServeur() || k.replace(/ /g, '').length < 3 || enLigne.has(k)) return;
+  clearTimeout(minuterieEnLigne);
+  minuterieEnLigne = setTimeout(async () => {
+    if (RC.plier(dernierQ) !== k || enLigne.has(k)) return;
+    enLigne.set(k, { etat: 'charge', items: [] }); rafraichirAliments();
+    try { enLigne.set(k, { etat: 'ok', items: (await E.gh.chercherAliments(q)).map(f => ({ ...f, id: f.ref, src: String(f.ref).split(':')[0], uses: 0, last: null })) }); }
+    catch (e) { enLigne.set(k, { etat: 'erreur', items: [] }); }
+    if (enLigne.size > 60) enLigne.delete(enLigne.keys().next().value);
+    rafraichirAliments();
+  }, 350);
+}
+function sourceAl(q) {
+  const N = alimN(); if (!N || N.erreur) return SANS;
+  dernierQ = q;
+  const vide = !RC.mots(q).length;
+  if (!vide) { chargerBase(); chercherEnLigne(q); }
+  return AL.sourceAliments(N, q, vide ? {} : { base: baseAl ? BA.chercher(baseAl, q, 30) : null, baseEtat, enLigne: enLigne.get(RC.plier(q)) || null });
+}
+/** Aliments choisis hors catalogue (base ouverte, serveur) : gardés ici jusqu'à ce que l'instantané les connaisse. */
+async function retenirAliments(L) {
+  const cles = new Set(L.map(AL.cleAliment));
+  E.yzAl = [...L, ...E.yzAl.filter(x => !cles.has(AL.cleAliment(x)))].slice(0, 200);
+  try { await store.ecrire('yz_aliments', E.yzAl); }
+  catch (e) { console.error('aliment gardé', e); }  // la saisie porte la fiche : rien ne se perd si ce rangement échoue
+}
 RC.enregistrer('mu-ajout', {
   etiquette: 'Exercices',
   source: q => { const b = brouillon(); return b ? MU.sourceAjout(E.snap, b, E.mu.perso, q) : SANS; },
@@ -1425,8 +1477,9 @@ RC.enregistrer('mu-ajout', {
 RC.enregistrer('al-q', {
   etiquette: 'Aliments',
   saisie: q => { if (E.al.dlg) E.al.dlg.q = q; },
-  source: q => { const N = alimN(); return N && !N.erreur ? AL.sourceAliments(N, q) : SANS; },
-  choisir: x => {
+  source: sourceAl,
+  choisir: async x => {
+    if (x.f) await retenirAliments([x.f]);
     const N = alimN(), dl = E.al.dlg; if (!N || !dl) return;
     E.al.dlg = x.creer != null ? { ...dl, rapide: true, food: null, nom: x.creer } : AL.choixAliment(N, dl, x.id);
     ouvrirAlim(N, true);
@@ -1435,8 +1488,9 @@ RC.enregistrer('al-q', {
 RC.enregistrer('dt-q', {
   etiquette: 'Aliments',
   saisie: q => { const d = E.al.dict, x = d && d.ouverte ? DT.ligneDe(d, d.ouverte) : null; if (x) x.q = q; },
-  source: q => { const N = alimN(); return N && !N.erreur ? AL.sourceAliments(N, q) : SANS; },
-  choisir: r => {
+  source: sourceAl,
+  choisir: async r => {
+    if (r.f) await retenirAliments([r.f]);
     const N = alimN(), d = E.al.dict, x = d && d.ouverte ? DT.ligneDe(d, d.ouverte) : null; if (!N || !x) return;
     if (r.creer != null) DT.rapide(x, r.creer); else DT.choisir(N, x, r.id);
     d.ouverte = null; sauverDictee();
@@ -1491,11 +1545,12 @@ function ecranReglages() {
     `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO && !E.cfg.serveur ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
     serveur +
     DT.sectionYazio(E.yz) +
-    DT.sectionIA(E.ia) +
+    DT.sectionIA(E.ia, { serveur: iaServeur() }) +
     sectionRetours() +
     MAJ.sectionReglages() +
     '<section class="reglages-bloc"><h2 class="titre-section">Ce téléphone</h2><p class="texte-doux">Efface les réglages et les saisies gardées sur ce téléphone. Tes données déjà envoyées ne bougent pas.</p>' +
-    '<button class="btn btn-danger btn-large" type="button" data-act="effacer">Tout effacer de ce téléphone</button></section></div>';
+    '<button class="btn btn-danger btn-large" type="button" data-act="effacer">Tout effacer de ce téléphone</button></section>' +
+    '<p class="texte-doux sources-donnees">Données alimentaires : Open Food Facts (ODbL), Ciqual (Anses)</p></div>';
 }
 
 async function testerEtEnregistrer() {

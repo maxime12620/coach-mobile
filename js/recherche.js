@@ -128,6 +128,16 @@ function choisir(cb, i) {
   fermer(cb);
   def.choisir(x.creer != null ? { creer: x.creer } : x);
 }
+/** Redessine la liste d'un champ affiché (liste fixe ou ouverte) quand sa source a changé sans frappe : données
+ * arrivées en différé (base d'aliments chargée, réponse du serveur). L'option active est gardée si elle existe encore. */
+export function rafraichir(nom, doc = typeof document !== 'undefined' ? document : null) {
+  const cb = doc && [...doc.querySelectorAll('[data-cb]')].find(x => x.dataset.cb === nom);
+  if (!cb) return false;
+  const s = lire(cb);
+  if (!s.ouvert && !fixe(cb)) return false;
+  afficher(cb, s.ouvert, s.actif);
+  return true;
+}
 /** Ouvert et pas en liste fixe : le seul combobox qu'un clic extérieur peut fermer. */
 const ouvertCourant = () => [...document.querySelectorAll('[data-cb]')].find(cb => !fixe(cb) && estOuvert(cb));
 

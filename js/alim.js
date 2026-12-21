@@ -2,7 +2,7 @@
 // écrans (jour, tendances) et fenêtre de saisie d'un aliment. Logique pure, sans accès au DOM global : testée dans
 // tests/alim.test.mjs. Même règles que le PC (frontend/src/lib/alim.ts) : un jour non saisi est un trou, jamais 0 kcal.
 import { esc, addD, jour } from './plan.js';
-import { rechercher, plier as plierR, champ } from './recherche.js';
+import { rechercher, plier as plierR, champ, mots } from './recherche.js';
 
 export const REPAS = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const REPAS_LIB = { breakfast: 'Petit-déjeuner', lunch: 'Déjeuner', dinner: 'Dîner', snack: 'En-cas' };
@@ -106,9 +106,11 @@ function jourDe(N, date) {
 }
 function valeurs(N, p, ancien) {
   const yf = p.yazio_food && p.yazio_food.yz ? p.yazio_food : null;
-  const fid = p.food_id ?? (yf ? 'yz:' + yf.yz : null) ?? (ancien && ancien.food_id);
+  const cf = p.catalog_food && p.catalog_food.ref ? p.catalog_food : null;  // base ouverte ou partagé (D94)
+  const fid = p.food_id ?? (yf ? 'yz:' + yf.yz : cf ? cf.ref : null) ?? (ancien && ancien.food_id);
   if (fid != null) {
-    const f = aliment(N, fid) || (yf && !p.food_id ? { ...yf, id: fid } : null);
+    const fiche = yf || cf;
+    const f = aliment(N, fid) || (fiche && !p.food_id ? { ...fiche, id: fid } : null);
     const amount = p.amount ?? (f && p.serving_name ? grammes(f, p.serving_name, p.serving_qty ?? 1) : ancien && ancien.amount);
     let v;
     if (f) v = valeursAliment(f, amount);
@@ -149,15 +151,27 @@ export function appliquerSaisie(N, type, p, marque) {
   return 'Aliment modifié';
 }
 
-/** Bloc nutrition affiché : instantané, puis saisies du téléphone pas encore accusées (affichage optimiste). */
-/** `extra` : produits Yazio choisis sur ce téléphone et pas encore au catalogue de l'instantané (D88). */
+/** Clé d'un aliment venu d'ailleurs que le catalogue du PC : produit Yazio (D88), ou base ouverte et aliments
+ * partagés (D94, « off:… », « ciqual:… », « partage:… »). */
+export const cleAliment = f => (f && f.yz ? 'yz:' + f.yz : f && f.ref ? f.ref : null);
+const memeNom = f => `${plierR(f.name)}|${plierR(f.producer || '')}`;
+
+/** Bloc nutrition affiché : instantané, puis saisies du téléphone pas encore accusées (affichage optimiste).
+ * `extra` : aliments choisis sur ce téléphone hors du catalogue de l'instantané (Yazio D88, base ouverte D94), pas
+ * encore revenus du PC. Les aliments partagés par un autre profil (`shared_foods`, D94) s'ajoutent au catalogue,
+ * marqués `partage`, sauf ceux déjà dans l'historique. */
 export function modeleAlim(snap, actions, T, extra = []) {
   const N0 = snap && snap.nutrition;
   if (!N0) return null;
   if (N0.error) return { erreur: N0.error };
   const N = JSON.parse(JSON.stringify(N0));
-  const connus = new Set((N.foods || []).map(f => f.yz).filter(Boolean));
-  N.foods = [...(N.foods || []), ...(extra || []).filter(f => f && f.yz && !connus.has(f.yz))];
+  const connus = new Set((N.foods || []).map(cleAliment).filter(Boolean));
+  const ajout = (extra || []).filter(f => { const k = cleAliment(f); if (!k || connus.has(k)) return false; connus.add(k); return true; });
+  const noms = new Set([...(N.foods || []), ...ajout].map(memeNom));
+  const partages = (N.shared_foods || []).filter(f => { const k = cleAliment(f); if (!k || connus.has(k) || noms.has(memeNom(f))) return false; connus.add(k); return true; })
+    .map(f => ({ ...f, id: cleAliment(f), uses: 0, last: null, partage: true }));
+  N.foods = [...(N.foods || []), ...ajout.map(f => ({ ...f, id: cleAliment(f) })), ...partages];
+  delete N.shared_foods;
   for (const d of N.days) d.totalSeul = d.eaten != null && !items(d).length;
   N.attente = 0;
   for (const a of actions || []) {
@@ -357,26 +371,56 @@ export const lireNombre = v => { const n = parseFloat(String(v ?? '').replace(',
 export function aliment(N, id) {
   if (id == null || !N) return null;
   const F = N.foods || [];
-  return F.find(f => f.id === id) || (typeof id === 'string' && id.startsWith('yz:') ? F.find(f => f.yz === id.slice(3)) : null) || null;
+  return F.find(f => f.id === id) || (typeof id === 'string' ? F.find(f => cleAliment(f) === id) : null) || null;
 }
 const foodDe = aliment;
-/** Référence d'un aliment dans une saisie : son numéro, ou la fiche du produit Yazio que le PC créera. */
+/** Référence d'un aliment dans une saisie : son numéro, ou la fiche que le PC créera (produit Yazio, ou aliment de
+ * la base ouverte / partagé, D94 : mêmes valeurs que celles affichées ici). */
 export function refAliment(f) {
   if (typeof f.id === 'number') return { food_id: f.id };
-  const { yz, name, producer, unit, kcal, protein_g, carb_g, fat_g, fiber_g, servings } = f;
-  return { yazio_food: { yz, name, producer: producer ?? null, unit, kcal, protein_g: protein_g ?? null, carb_g: carb_g ?? null, fat_g: fat_g ?? null, fiber_g: fiber_g ?? null, servings: servings || [] } };
+  const { yz, ref, name, producer, unit, kcal, protein_g, carb_g, fat_g, fiber_g, servings } = f;
+  const fiche = { name, producer: producer ?? null, unit, kcal, protein_g: protein_g ?? null, carb_g: carb_g ?? null, fat_g: fat_g ?? null, fiber_g: fiber_g ?? null, servings: servings || [] };
+  return yz ? { yazio_food: { yz, ...fiche } } : { catalog_food: { ref, ...fiche } };
 }
 
-/** Source du champ « Rechercher un aliment » (composant commun) : les aliments les plus utilisés quand le champ est
- * vide, sinon la recherche ; « Saisie rapide « … » » quand aucun nom ne correspond exactement. */
-export function sourceAliments(N, q) {
+const SOURCE_LIB = { ciqual: 'Ciqual', off: 'Open Food Facts' };
+const sousAliment = f => `${f.partage ? 'partagé · ' : ''}${f.producer ? f.producer + ' · ' : SOURCE_LIB[f.src] ? SOURCE_LIB[f.src] + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${f.unit === 'ml' ? 'ml' : 'g'}`;
+export const MAX_HISTO = 15, MAX_PARTAGE = 8, MAX_TOTAL = 40;
+
+/** Source du champ « Rechercher un aliment » (composant commun). Champ vide : les aliments les plus utilisés (à
+ * défaut, les aliments partagés). Sinon, dans l'ordre (D94) : (1) l'historique, (2) les aliments partagés par un
+ * autre profil, (3) la base embarquée (Ciqual et Open Food Facts courants), (4) la base complète du serveur quand il
+ * répond ; chaque groupe classé comme partout, sans doublon. « Saisie rapide « … » » quand aucun nom ne correspond
+ * exactement. `ext` : { base: résultat de base-aliments.chercher pour q ou null, baseEtat: '' | 'charge' | 'erreur',
+ * enLigne: { etat: 'charge' | 'ok' | 'erreur', items } ou null }. Les éléments hors catalogue portent leur fiche `f`. */
+export function sourceAliments(N, q, ext = {}) {
   const F = N.foods || [], t = String(q || '').trim();
-  const r = rechercher(F, t, { libelle: f => f.name, texte: f => `${f.name} ${f.producer || ''}`, vide: 25, max: 30 });
+  const H = F.filter(f => !f.partage), P = F.filter(f => f.partage);
+  const opts = { libelle: f => f.name, texte: f => `${f.name} ${f.producer || ''}` };
+  const item = f => ({ id: f.id, lib: f.name, sous: sousAliment(f), ...(typeof f.id === 'number' || aliment(N, f.id) ? {} : { f }) });
+  if (!mots(t).length) {
+    const r = rechercher(H.length ? H : P, t, { ...opts, vide: 25, max: 30 });
+    return {
+      ...r, titre: H.length ? 'Habituels' : P.length ? 'Aliments partagés' : '', items: r.items.map(item),
+      vide: 'Aucun aliment enregistré pour l’instant : tape son nom pour le chercher, ou fais une saisie rapide.',
+      creer: n => `Saisie rapide « ${n} »`,
+    };
+  }
+  const rh = rechercher(H, t, { ...opts, max: MAX_HISTO }), rp = rechercher(P, t, { ...opts, max: MAX_PARTAGE });
+  const vus = new Set([...rh.items, ...rp.items].map(f => cleAliment(f) || f.id)), L = [...rh.items, ...rp.items];
+  const ajouter = liste => { for (const f of liste || []) { if (L.length >= MAX_TOTAL) break; const k = cleAliment(f); if (k && !vus.has(k)) { vus.add(k); L.push(f); } } };
+  const b = ext.base, e = ext.enLigne;
+  ajouter(b && b.items);
+  ajouter(e && e.etat === 'ok' ? e.items : null);
+  const total = rh.total + rp.total + (b ? b.total : 0);
+  const notes = [];
+  if (ext.baseEtat === 'charge') notes.push('Chargement de la base d’aliments…');
+  if (e && e.etat === 'charge') notes.push('Recherche sur le serveur…');
   return {
-    ...r, titre: 'Habituels',
-    items: r.items.map(f => ({ id: f.id, lib: f.name, sous: `${f.producer ? f.producer + ' · ' : ''}${kc(f.kcal)} kcal / 100 ${f.unit === 'ml' ? 'ml' : 'g'}` })),
-    vide: !F.length ? 'Aucun aliment enregistré pour l’instant : tape son nom pour une saisie rapide.'
-      : `Aucun aliment de ton historique ne correspond à « ${t} ». Cherche-le dans Yazio, ou fais une saisie rapide avec ses kcal.`,
+    items: L.map(item), autres: Math.max(0, total - L.length), total,
+    exact: rh.exact || rp.exact || !!(b && b.exact) || L.some(f => plierR(f.name) === plierR(t)),
+    note: notes.join(' '),
+    vide: `${notes.length ? notes.join(' ') + ' ' : ''}Aucun aliment ne correspond à « ${t} »${notes.length ? ' pour l’instant' : ''}. Cherche-le dans Yazio, ou fais une saisie rapide avec ses kcal.`,
     creer: n => `Saisie rapide « ${n} »`,
   };
 }

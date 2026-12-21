@@ -913,3 +913,4 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .dt-total { display: flex; justify-content: space-between; font-size: var(--t-14); color: var(--c-texte-doux); }
 .dt-total b { color: var(--c-texte-fort); }
 .dt-total .dt-reste { color: var(--c-info-texte); font-weight: 700; }
+.sources-donnees { font-size: var(--t-12, 12px); text-align: center; margin: var(--e-4, 16px) 0; }

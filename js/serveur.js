@@ -9,7 +9,8 @@ export const SUIVI_MAX = 200;          // au plus 10 min de suivi
 export const CLE_JETON = 'serveur-jeton';
 
 export class ErreurServeur extends Error {
-  constructor(message, code) { super(message); this.code = code; }
+  /** code : statut HTTP (0 : injoignable) ; erreur : code d'erreur du serveur (« groq_quota »…), s'il y en a un */
+  constructor(message, code, erreur = '') { super(message); this.code = code; this.erreur = erreur; }
 }
 
 /** Adresse du serveur normalisée (sans « / » final), ou '' si invalide. HTTPS seulement, sauf la machine locale
@@ -30,6 +31,7 @@ const horsReseau = () => typeof navigator !== 'undefined' && navigator.onLine ==
 async function erreur(r, quoi) {
   let d = null;
   try { d = await r.json(); } catch (e) { /* corps vide ou non JSON */ }
+  if (d && typeof d.error === 'string' && /^(groq_|foods_)/.test(d.error)) return new ErreurServeur(typeof d.detail === 'string' ? d.detail : `${quoi} impossible`, r.status, d.error);
   if (r.status === 401) return new ErreurServeur('Jeton d’appareil absent ou refusé : vérifie-le dans les réglages', 401);
   if (r.status === 403) return new ErreurServeur('Serveur : accès refusé (' + ((d && d.detail) || 'origine non admise') + ')', 403);
   if (r.status === 400 && d && d.error === 'unknown_user') return new ErreurServeur('Profil inconnu du serveur : vérifie ton prénom (ex. maxime)', 400);
@@ -47,10 +49,10 @@ export function serveur({ url, jeton, identifiant, fetch: f = (...a) => globalTh
     ...(jeton ? { Authorization: 'Bearer ' + jeton } : {}),
     ...(extra || {}),
   });
-  async function appel(chemin, init) {
+  async function appel(chemin, init, delai = delaiMs) {
     if (!base) throw new ErreurServeur('Adresse du serveur invalide', 'adresse');
     const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const tm = ctl ? setTimeout(() => ctl.abort(), delaiMs) : null;
+    const tm = ctl ? setTimeout(() => ctl.abort(), delai) : null;
     try {
       return await f(base + chemin, { cache: 'no-store', ...init, ...(ctl ? { signal: ctl.signal } : {}) });
     } catch (e) {
@@ -92,6 +94,29 @@ export function serveur({ url, jeton, identifiant, fetch: f = (...a) => globalTh
     async etatSynchro() {
       const r = await appel('/api/mobile/synchro', { headers: entetes() });
       if (!r.ok) throw await erreur(r, 'État de la synchro');
+      return r.json();
+    },
+    // D94 : base d'aliments complète du serveur (Open Food Facts France + Ciqual) → [aliment], valeurs pour 100.
+    async chercherAliments(q) {
+      const r = await appel('/api/mobile/aliments?q=' + encodeURIComponent(q), { headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'Recherche d’aliments');
+      const d = await r.json();
+      return Array.isArray(d && d.items) ? d.items : [];
+    },
+    // D94 : dictée IA par le serveur (clé Groq du serveur). Son → texte.
+    async iaTranscrire(blob, nom, indice) {
+      const q = new URLSearchParams({ nom: nom || 'repas.webm', ...(indice ? { indice } : {}) });
+      const r = await appel('/api/mobile/ia/transcrire?' + q, {
+        method: 'POST', headers: entetes({ 'Content-Type': (blob && blob.type) || 'application/octet-stream' }), body: blob,
+      }, Math.max(delaiMs, 70000));
+      if (!r.ok) throw await erreur(r, 'Transcription');
+      const d = await r.json();
+      return d && d.text;
+    },
+    // Texte et aliments connus → sortie de l'IA ({aliments: […]}, même JSON qu'en direct).
+    async iaExtraire(corps) {
+      const r = await appel('/api/mobile/ia/extraire', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify(corps) }, Math.max(delaiMs, 70000));
+      if (!r.ok) throw await erreur(r, 'Analyse du repas');
       return r.json();
     },
   };

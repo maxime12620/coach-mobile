@@ -6,6 +6,9 @@
 // Envoyé à Groq : le son, le texte du repas, la liste des aliments (noms, portions). Jamais la clé ailleurs qu'à Groq.
 // api.groq.com répond avec les en-têtes CORS (Access-Control-Allow-Origin: *, vérifié le 21/12/2026) : fetch direct,
 // dans la PWA comme dans l'appli Android (origine https://localhost). Testé dans tests/ia.test.mjs.
+// Par le serveur (D94) : avec le transport serveur, `opts.serveur` (client de js/serveur.js) remplace l'appel direct :
+// le serveur appelle Groq avec sa clé (mêmes requêtes, backend/src/coach/services/groq_ia.py) et ajoute à chaque
+// aliment hors historique la fiche d'un bon candidat de sa base ouverte (`base`). Aucune clé sur le téléphone.
 import { analyser, quantiteDite, estEau, volumeEau } from './dictee.js';
 import { plier } from './recherche.js';
 
@@ -30,7 +33,17 @@ const MESSAGES = {
   format: 'Réponse de l’IA illisible.',
   taille: 'Enregistrement trop long pour l’IA.',
   modele: 'Modèle de Groq indisponible.',
+  absent: 'Pas de clé Groq sur le serveur.',
 };
+// erreurs du serveur (D94) → mêmes codes que l'appel direct ; le message du serveur est déjà en français
+const CODES_SERVEUR = { groq_absent: 'absent', groq_cle: 'cle', groq_quota: 'quota', groq_reseau: 'reseau', groq_serveur: 'serveur', groq_format: 'format', groq_taille: 'taille', groq_modele: 'modele', groq_requete: 'format' };
+async function parServeur(f) {
+  try { return await f(); }
+  catch (e) {
+    const code = CODES_SERVEUR[e && e.erreur] || (e && e.code === 0 ? 'reseau' : 'serveur');
+    throw new ErreurIA(code, (e && e.erreur && e.message) || (e && e.code === 0 ? e.message : MESSAGES[code]));
+  }
+}
 export const messageIA = e => (e instanceof ErreurIA ? e.message : MESSAGES.serveur);
 
 /** Appel à Groq ; les pannes deviennent des ErreurIA (code + message court, en français). */
@@ -67,7 +80,12 @@ export function indiceAudio(foods) {
 }
 
 /** Son → texte. */
-export async function transcrire(cle, blob, { fetch: f = globalThis.fetch, foods = [], nom = 'repas.webm' } = {}) {
+export async function transcrire(cle, blob, { fetch: f = globalThis.fetch, foods = [], nom = 'repas.webm', serveur = null } = {}) {
+  if (serveur) {
+    const t = await parServeur(() => serveur.iaTranscrire(blob, nom, indiceAudio(foods)));
+    if (typeof t !== 'string') throw new ErreurIA('format', MESSAGES.format);
+    return t.trim();
+  }
   const fd = new FormData();
   fd.append('file', blob, nom);
   fd.append('model', MODELE_AUDIO);
@@ -116,9 +134,10 @@ const local = d => {
 };
 
 /** Texte → sortie brute de l'IA (objet JSON lu, non validé). */
-export async function extraire(cle, texte, { fetch: f = globalThis.fetch, foods = [], maintenant = new Date() } = {}) {
+export async function extraire(cle, texte, { fetch: f = globalThis.fetch, foods = [], maintenant = new Date(), serveur = null } = {}) {
   // liste compacte (« 6: Pain de mie complet (g, slice) ») : moins de jetons, le quota gratuit se compte en jetons par minute
   const liste = alimentsPourIA(foods).map(a => `${a.id}: ${a.nom} (${[a.unite, ...a.portions].join(', ')})`);
+  if (serveur) return parServeur(() => serveur.iaExtraire({ texte, maintenant: local(maintenant), aliments: liste }));
   const contenu = JSON.stringify({ maintenant: local(maintenant), texte, aliments_deja_manges: liste });
   let derniere = null;
   for (const m of MODELES_TEXTE) {
@@ -138,6 +157,17 @@ export async function extraire(cle, texte, { fetch: f = globalThis.fetch, foods 
 }
 
 const chaine = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+const borne = (v, max) => (v == null ? null : typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : undefined);
+/** Fiche d'aliment proposée par le serveur (base ouverte, D94) → aliment de l'appli, ou null si douteuse. */
+export function ficheBase(b) {
+  if (!b || typeof b !== 'object' || typeof b.ref !== 'string' || !/^(off|ciqual):[A-Za-z0-9]{1,40}$/.test(b.ref)) return null;
+  const name = chaine(b.name, 300); if (!name) return null;
+  const v = {};
+  for (const k of ['kcal', 'protein_g', 'carb_g', 'fat_g', 'fiber_g']) { v[k] = borne(b[k], 1000); if (v[k] === undefined) return null; }
+  if (v.kcal == null) return null;
+  const servings = (Array.isArray(b.servings) ? b.servings : []).filter(x => x && chaine(x.name, 80) && typeof x.amount === 'number' && x.amount > 0 && x.amount <= 10000).slice(0, 30).map(x => ({ name: x.name.trim(), amount: x.amount }));
+  return { id: b.ref, ref: b.ref, src: b.ref.split(':')[0], name, producer: chaine(b.producer, 200), unit: b.unit === 'ml' ? 'ml' : 'g', ...v, servings, uses: 0, last: null };
+}
 /** Sortie de l'IA → éléments sûrs : types, bornes, ids existants. Un élément douteux est corrigé (null) ou écarté ;
  * une structure inutilisable lève ErreurIA('format'). */
 export function valider(sortie, foods) {
@@ -151,9 +181,11 @@ export function valider(sortie, foods) {
     const id = x.aliment_id == null ? null : String(x.aliment_id);
     const q = typeof x.quantite === 'number' ? x.quantite : typeof x.quantite === 'string' ? parseFloat(x.quantite.replace(',', '.')) : NaN;
     const jour = Number.isInteger(x.jour) && x.jour <= 0 && x.jour >= -7 ? x.jour : 0;
+    const connu = id != null && ids.has(id) ? ids.get(id) : null, base = connu == null ? ficheBase(x.base) : null;
     R.push({
       texte: chaine(x.texte, 200) || nom, nom,
-      food: id != null && ids.has(id) ? ids.get(id) : null,
+      food: connu ?? (base ? base.id : null),
+      ...(base ? { base } : {}),
       quantite: Number.isFinite(q) && q > 0 && q <= 5000 ? Math.round(q * 100) / 100 : null,
       unite: chaine(x.unite, 40),
       repas: REPAS.includes(x.repas) ? x.repas : null,
@@ -180,13 +212,15 @@ export function versLignes(items, foods, defaut, decaler) {
   });
 }
 
-/** Texte → lignes, par l'IA si possible, sinon par l'analyse locale. Rend {lignes, ia (bool), erreur (message ou '')}. */
+/** Texte → lignes, par l'IA si possible, sinon par l'analyse locale. Rend {lignes, ia (bool), erreur (message ou ''),
+ * nouveaux : aliments de la base ouverte proposés par le serveur, à garder sur le téléphone avec les lignes}. */
 export async function analyserIA(cle, texte, foods, defaut, decaler, opts = {}) {
   try {
     const items = valider(await extraire(cle, texte, { ...opts, foods }), foods);
-    return { lignes: versLignes(items, foods, defaut, decaler), ia: true, erreur: '' };
+    const nouveaux = [...new Map(items.filter(x => x.base).map(x => [x.base.id, x.base])).values()];
+    return { lignes: versLignes(items, [...(foods || []), ...nouveaux], defaut, decaler), ia: true, erreur: '', nouveaux };
   } catch (e) {
     if (!(e instanceof ErreurIA)) console.error('ia', e);
-    return { lignes: analyser(texte, foods, defaut, decaler), ia: false, erreur: messageIA(e), code: e.code || 'serveur' };
+    return { lignes: analyser(texte, foods, defaut, decaler), ia: false, erreur: messageIA(e), code: e.code || 'serveur', nouveaux: [] };
   }
 }
