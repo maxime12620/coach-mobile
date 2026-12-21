@@ -2,6 +2,7 @@
 import * as C from './crypto.js';
 import * as ST from './store.js';
 import * as GH from './github.js';
+import * as SV from './serveur.js';
 import { construire, semaineCourante, esc, fk, jl, jlong, addD, deplacable, opDeplacement, opInterversion, opDepot, opInverse, nouvellesAlertes, muKind, remplacerOuAjouter } from './plan.js';
 import * as MU from './muscu.js';
 import { agirAnalyse, lire as lireCourbe } from './analyse.js';
@@ -38,6 +39,7 @@ const E = {
   occupe: false, msg: '', msgErr: false, horsLigne: false, horsLigneForce: false, derniere: null,
   // indicateur (D90) : coche de fin {texte, fin}, envois accusés depuis la dernière coche, relecture automatique
   coche: null, acquitte: false, relecture: { cle: '', depuis: 0 },
+  synchroServeur: false, // D92 : synchro Garmin en cours sur le serveur (indicateur qui tourne)
   ecranPlein: null, // 'reglages' | 'envois' : écrans ouverts depuis l'en-tête, refermés par « ‹ » ou le bouton retour
   // saisie muscu (D68) : brouillons gardés sur le téléphone jusqu'à l'accusé du PC, exercices ajoutés à la main
   mu: { brouillons: [], perso: {}, cur: null, choix: false, menu: null, filtre: { typ: '', q: '', n: 0 } },
@@ -56,9 +58,20 @@ const sauverActions = () => store.ecrire('actions', E.actions);
 const sauverHistorique = () => store.ecrire('historique', E.historique);
 const sauverMuscu = () => store.ecrire('muscu', { brouillons: E.mu.brouillons, perso: E.mu.perso });
 
+// Transport (D92) : le serveur si une adresse est réglée, sinon le dépôt GitHub comme avant (Maylis reste sur GitHub).
+let jetonServeur = '';  // jeton d'appareil facultatif : coffre natif si présent, sinon IndexedDB
 function client(cfg) {
   if (DEMO) return GH.demo({ chiffrerJSON: C.chiffrerJSON, dechiffrerJSON: C.dechiffrerJSON, phrase: cfg.phrase, horsLigne: () => E.horsLigneForce || !navigator.onLine, fichier: APERCU ? 'apercu/instantane.json' : 'demo/instantane.json' });
+  if (cfg.serveur) return SV.serveur({ url: cfg.serveur, jeton: jetonServeur, identifiant: cfg.identifiant });
   return GH.reel(cfg);
+}
+const parServeur = () => !!(E.gh && E.gh.serveur);
+const coffre = () => (!DEMO && window.coachNatif && window.coachNatif.coffre) || null;
+async function lireJeton() { const c = coffre(); return (c ? await c.lire(SV.CLE_JETON) : await store.lire('serveur_jeton')) || ''; }
+async function garderJeton(j) {
+  const c = coffre();
+  if (!c) return store.ecrire('serveur_jeton', j || null);
+  return j ? c.ecrire(SV.CLE_JETON, j) : c.effacer(SV.CLE_JETON);
 }
 
 function modele() {
@@ -97,7 +110,7 @@ function message(t, err) { E.msg = t; E.msgErr = !!err; entete(); }
 // Dépose une demande de synchro Garmin pour le PC (`coach mobile tick`) : une seule en attente, et au plus une
 // toutes les 10 min à l'ouverture ou au retour sur l'appli (le bouton passe outre ce délai).
 async function demanderSynchro(manuel) {
-  if (!E.cfg) return;
+  if (!E.cfg || parServeur()) return;  // serveur : synchroServeur, sans action en file
   if (E.actions.some(a => a.type === 'sync_request')) return;
   const der = await store.lire('demande');
   if (!manuel && der && Date.now() - new Date(der) < 10 * 60e3) return;
@@ -137,23 +150,36 @@ async function syncUneFois(manuel) {
     E.occupe = true; entete(); if (E.ecranPlein === 'envois') rendre();
   }
   try {
-    // 1. envoi des actions en file
-    for (const { id } of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
-      await ET.deposer(() => E.actions, id, async a => {
-        const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase, await sel());
-        await E.gh.deposerAction(a.id, JSON.stringify(env));
-      });
-      await sauverActions();
-      change = true;
-      entete();
-    }
+    // 1. envoi des actions en file. Serveur (D92) : en clair, accusé dans la réponse, traité tout de suite (coche).
+    const recus = [];
+    try {
+      for (const { id } of E.actions.filter(x => x.etat === 'a_envoyer' && !(x.retenu > Date.now()))) {
+        try {
+          await ET.deposer(() => E.actions, id, async a => {
+            if (parServeur()) { recus.push((await E.gh.deposerAction(a)).ack); return; }
+            const env = await C.chiffrerJSON({ id: a.id, created_at: a.created_at, type: a.type, payload: a.payload }, E.cfg.phrase, await sel());
+            await E.gh.deposerAction(a.id, JSON.stringify(env));
+          });
+        } catch (e) {
+          // action refusée d'office par le serveur (corps invalide) : refus, elle ne bloque pas la file
+          if (!(parServeur() && e.code === 400)) throw e;
+          recus.push(SV.refusLocal(id, e.message));
+        }
+        await sauverActions();
+        change = true;
+        entete();
+      }
+    } finally { if (recus.length) traiterAcks(recus); }
     // 2. instantané (requête conditionnelle)
     const r = await E.gh.lireInstantane(E.etag);
     if (!r.inchange) {
       change = true;
-      let env;
-      try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Données reçues illisibles'); }
-      const snap = await C.dechiffrerJSON(env, E.cfg.phrase);
+      let snap = r.snap;
+      if (snap === undefined) {
+        let env;
+        try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Données reçues illisibles'); }
+        snap = await C.dechiffrerJSON(env, E.cfg.phrase);
+      }
       E.snap = snap; E.etag = r.etag;
       traiterAcks();
       if (snap.nutrition && snap.nutrition.yazio_app) await store.ecrire('yz_app', snap.nutrition.yazio_app);
@@ -169,7 +195,7 @@ async function syncUneFois(manuel) {
   } catch (e) {
     change = true;
     E.horsLigne = e.code === 0;
-    if (E.horsLigne) message('');
+    if (E.horsLigne) message(parServeur() && e.message === SV.MSG_TAILSCALE ? e.message : '');
     else if (e.code === 404 && !E.snap) message('Aucune donnée publiée pour ce profil pour l’instant.', true);
     else message(e.message || 'La mise à jour a échoué.', true);
   } finally {
@@ -179,6 +205,7 @@ async function syncUneFois(manuel) {
     if (!discret) {
       // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
       if (!E.horsLigne) MAJ.apresSynchro(manuel);
+      if (!E.horsLigne && parServeur()) synchroServeur(manuel).catch(e => console.error('synchro serveur', e));
       envoyerYazio();  // aliments restés en attente (hors ligne au moment de la saisie)
     }
     // fenêtre de détail ouverte : la rafraîchir, sauf pendant une saisie
@@ -191,8 +218,9 @@ async function syncUneFois(manuel) {
 
 // Accusés de l'instantané : chaque action accusée quitte la file et entre dans l'historique (écran « Envois »), avec
 // son résultat et son heure ; un refus y reste jusqu'à « Refaire » ou « Ignorer ».
-function traiterAcks() {
-  const acks = new Map((E.snap.acks || []).map(a => [a.id, a]));
+// `extra` : accusés reçus directement du serveur (D92), avant la relecture de l'instantané.
+function traiterAcks(extra) {
+  const acks = new Map([...((E.snap && E.snap.acks) || []), ...(extra || [])].map(a => [a.id, a]));
   const restent = [];
   modele();
   for (const a of E.actions) {
@@ -222,6 +250,29 @@ function traiterAcks() {
   sauverActions(); sauverHistorique(); sauverMuscu(); store.ecrire('debriefs', E.debriefs); store.ecrire('ressentis', E.ressentis);
   // le vert « Pris en compte » s'efface tout seul : rafraîchir une fois passé son délai
   setTimeout(() => { if (!ouverte) rendre(); }, ET.APPLIQUE_MS + 100);
+}
+
+// Synchro Garmin/Yazio sur le serveur (D92) : à l'ouverture et au retour sur l'appli au plus une fois toutes les
+// 10 min, et à chaque appui sur « Mettre à jour » (force). L'indicateur tourne tant que le serveur synchronise (état
+// relu toutes les 3 s), puis l'instantané est relu et la coche s'affiche. Jamais attendue par la synchro elle-même.
+let suiviServeur = false;
+async function synchroServeur(manuel) {
+  if (suiviServeur || !parServeur()) return;
+  const force = manuel === true;
+  const der = await store.lire('demande');
+  if (!force && der && Date.now() - new Date(der) < 10 * 60e3) return;
+  await store.ecrire('demande', new Date().toISOString());
+  const sv = E.gh;
+  let st;
+  try { st = await sv.demanderSynchro(force); } catch (e) { console.warn('synchro serveur non demandée', e); return; }
+  if (!st.started && !st.running) return;  // faite il y a moins de 5 min : rien à attendre
+  suiviServeur = true; E.synchroServeur = true; entete();
+  let fin;
+  try { fin = await SV.suivreSynchro(sv); } finally { suiviServeur = false; E.synchroServeur = false; }
+  if (E.gh !== sv) return;  // transport changé entre-temps
+  await synchroniser('relecture');
+  const err = fin && (fin.erreur || fin.last_error);
+  if (err) message('Synchro du serveur : ' + err, true); else entete();
 }
 
 // Une correction d'une saisie encore en file (même séance, même brouillon) remplace l'action au lieu de s'ajouter.
@@ -263,7 +314,7 @@ function titreEcran() {
   return (VUES.find(v => v[0] === E.vue) || VUES[0])[1];
 }
 const cocheActive = () => (E.coche && E.coche.fin > Date.now() ? E.coche.texte : null);
-const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere, coche: cocheActive() });
+const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe || E.synchroServeur, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere, coche: cocheActive() });
 // Icônes de l'indicateur (D90) : flèches qui tournent (synchro, accusé attendu), coche verte, point.
 const ICO_SYNC = {
   tourne: '<svg class="ico-tourne" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 0 1-13.7 5.6"/><path d="M4 12a8 8 0 0 1 13.7-5.6"/><path d="M18 3v4h-4"/><path d="M6 21v-4h4"/></svg>',
@@ -389,7 +440,7 @@ const hm = iso => { const d = new Date(iso); return isNaN(d) ? '' : quand(d); };
 // Bouton « Mettre à jour » de l'écran Envois (D90) : flèches qui tournent pendant la synchro, puis coche verte.
 function boutonSync() {
   const ch = cocheActive();
-  if (E.occupe) return `<button type="button" class="btn btn-secondaire btn-sync" data-act="sync" disabled>${ICO_SYNC.tourne}Mise à jour…</button>`;
+  if (E.occupe || E.synchroServeur) return `<button type="button" class="btn btn-secondaire btn-sync" data-act="sync" disabled>${ICO_SYNC.tourne}Mise à jour…</button>`;
   if (ch) return `<button type="button" class="btn btn-secondaire btn-sync btn-sync-ok" data-act="sync">${ICO_SYNC.coche}${esc(ch)}</button>`;
   return `<button type="button" class="btn btn-secondaire btn-sync" data-act="sync">${ICO_SYNC.tourne.replace('ico-tourne', 'ico-repos')}Mettre à jour</button>`;
 }
@@ -1434,9 +1485,11 @@ function ecranReglages() {
     champ('f-phrase', 'Phrase secrète', c0.phrase, 'password') +
     '<button class="btn btn-principal btn-large" type="button" data-act="cfg-test">Vérifier et enregistrer</button>' +
     '<p class="res" id="cfg-res" role="status"></p></form>';
-  if (!E.cfg) return `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}</div>`;
+  const serveur = DEMO ? '' : SV.sectionReglages(E.cfg, { jeton: jetonServeur, identifiant: Q.get('identifiant') || '' });
+  if (!E.cfg) return `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}${serveur}</div>`;
   return '<div class="reglages">' +
-    `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
+    `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO && !E.cfg.serveur ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
+    serveur +
     DT.sectionYazio(E.yz) +
     DT.sectionIA(E.ia) +
     sectionRetours() +
@@ -1471,15 +1524,61 @@ async function testerEtEnregistrer() {
     return dire(e instanceof C.ErreurDechiffrement ? 'Connexion réussie, mais la phrase secrète ne correspond pas.' : e.message);
   }
   const change = !E.cfg || E.cfg.phrase !== cfg.phrase || E.cfg.owner !== cfg.owner || E.cfg.repo !== cfg.repo || (E.cfg.identifiant || '') !== cfg.identifiant;
-  E.cfg = cfg; E.gh = gh;
+  if (E.cfg && E.cfg.serveur) cfg.serveur = E.cfg.serveur;  // D92 : le serveur reste le transport s'il est réglé
+  E.cfg = cfg; E.gh = cfg.serveur ? client(cfg) : gh;
   await store.ecrire('cfg', cfg);
   PF.demanderPersistance();  // saisies en attente gardées même si l'espace manque (pas d'attente)
+  if (cfg.serveur) { E.ecranPlein = null; bandeau('Connexion GitHub enregistrée', 'le serveur reste utilisé'); modele(); rendre(); synchroniser(); return; }
   if (snap || change) { E.snap = snap; E.etag = etag; await store.ecrire('snap', snap); await store.ecrire('etag', etag); }
   if (E.snap) traiterAcks();
   E.ecranPlein = null;
   if (snap) { message(''); bandeau('Connexion réussie', PF.prenomDe(snap) ? 'profil ' + PF.prenomDe(snap) : ''); }
   else message('Connexion réussie, mais aucune donnée n’est encore publiée pour ce profil.', true);
   modele(); rendre();
+}
+
+// Section « Serveur » (D92) : test de l'adresse (lecture de l'instantané), puis le serveur devient le transport.
+async function testerServeur() {
+  const url = SV.normaliserAdresse($('sv-url').value), identifiant = PF.normaliserIdentifiant($('sv-id').value), jeton = $('sv-jeton').value.trim();
+  const res = $('sv-res'), bt = $('vue').querySelector('[data-act="sv-test"]');
+  const dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'res-ok' : 'res-ko'); };
+  if (!url) return dire('Adresse invalide : une adresse https:// est attendue (ex. https://coach-serveur.tail421ad9.ts.net).');
+  if (identifiant && !PF.identifiantValide(identifiant)) return dire('Profil invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
+  dire('Test en cours…', true);
+  if (bt) { bt.disabled = true; bt.textContent = 'Test…'; }
+  const sv = SV.serveur({ url, jeton, identifiant });
+  let r;
+  try { r = await sv.lireInstantane(null); } catch (e) {
+    if (bt) { bt.disabled = false; bt.textContent = 'Tester et utiliser le serveur'; }
+    return dire(e.message);
+  }
+  const attente = E.actions.filter(a => a.etat === 'envoyee').length;
+  E.cfg = { ...(E.cfg || {}), serveur: url, identifiant };
+  jetonServeur = jeton;
+  await garderJeton(jeton);
+  await store.ecrire('cfg', E.cfg);
+  PF.demanderPersistance();
+  E.gh = sv; E.snap = r.snap; E.etag = r.etag;
+  await store.ecrire('snap', r.snap); await store.ecrire('etag', r.etag);
+  traiterAcks();
+  E.ecranPlein = null;
+  message(attente ? `${attente} envoi${attente > 1 ? 's' : ''} déjà parti${attente > 1 ? 's' : ''} par GitHub attend${attente > 1 ? 'ent' : ''} encore l’accusé du PC.` : '');
+  bandeau('Serveur relié', PF.prenomDe(r.snap) ? 'profil ' + PF.prenomDe(r.snap) : '');
+  modele(); rendre();
+  synchroniser(true);
+}
+async function oublierServeur() {
+  const { serveur, ...reste } = E.cfg || {};
+  E.cfg = reste.owner ? reste : null;
+  jetonServeur = '';
+  await garderJeton('');
+  await store.ecrire('cfg', E.cfg);
+  E.gh = E.cfg ? client(E.cfg) : null; E.etag = null;
+  await store.ecrire('etag', null);
+  E.ecranPlein = null;
+  bandeau(E.cfg ? 'Retour à GitHub' : 'Serveur retiré', '');
+  modele(); rendre();
+  if (E.cfg) synchroniser();
 }
 
 function demanderEffacement() {
@@ -1492,6 +1591,8 @@ async function effacer() {
   if (yazio) await yazio.deconnecter();
   try { await garderCleIA(null); } catch (e) { console.error('clé IA non effacée'); }
   E.ia.res = '';
+  if (coffre()) await coffre().effacer(SV.CLE_JETON);
+  jetonServeur = '';
   Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null; E.yzAl = [];
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
@@ -1568,6 +1669,8 @@ async function agir(t) {
     case 'bandeau-x': return masquerBandeau();
     case 'feuille-fermer': return fermerFeuille();
     case 'cfg-test': return testerEtEnregistrer();
+    case 'sv-test': return testerServeur();
+    case 'sv-oublier': return oublierServeur();
     case 'effacer': return demanderEffacement();
     case 'effacer-ok': return effacer();
     case 'suppr': return s && confirmerSuppression('Supprimer cette séance ?', `${nomSeance(s)} du ${jl(s.d)} sera retirée du plan.`, 'suppr-ok');
@@ -1826,6 +1929,7 @@ async function demarrer() {
   await chargerCleIA();
   E.snap = await store.lire('snap') || null;
   E.etag = await store.lire('etag') || null;
+  if (E.cfg && E.cfg.serveur) jetonServeur = await lireJeton();
   if (E.cfg) E.gh = client(E.cfg);
   if (E.snap) traiterAcks();
   if (E.cfg && !DEMO) PF.demanderPersistance();
@@ -1841,7 +1945,7 @@ async function demarrer() {
   }, 60e3);
   setInterval(relectureAuto, ET.RELECTURE_MS);
   // clé de chiffrement des envois dérivée d'avance (une fois par lancement) : la première saisie part sans attendre
-  if (E.cfg) setTimeout(() => sel().then(s => C.chiffrer('', E.cfg.phrase, s)).catch(() => {}), 3000);
+  if (E.cfg && !E.cfg.serveur) setTimeout(() => sel().then(s => C.chiffrer('', E.cfg.phrase, s)).catch(() => {}), 3000);
   document.addEventListener('visibilitychange', () => {
     if (!E.cfg) return;
     // passage en arrière-plan (MOB-05, en partie) : on tente d'envoyer ce qui attend avant que le téléphone se verrouille
