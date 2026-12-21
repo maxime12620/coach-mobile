@@ -32,7 +32,8 @@ async function erreur(r, quoi) {
   try { d = await r.json(); } catch (e) { /* corps vide ou non JSON */ }
   if (r.status === 401) return new ErreurServeur('Jeton d’appareil absent ou refusé : vérifie-le dans les réglages', 401);
   if (r.status === 403) return new ErreurServeur('Serveur : accès refusé (' + ((d && d.detail) || 'origine non admise') + ')', 403);
-  if (r.status === 400 && d && d.error === 'unknown_user') return new ErreurServeur('Profil inconnu du serveur', 400);
+  if (r.status === 400 && d && d.error === 'unknown_user') return new ErreurServeur('Profil inconnu du serveur : vérifie ton prénom (ex. maxime)', 400);
+  if (r.status === 400 && d && d.error === 'user_required') return new ErreurServeur('Renseigne ton profil (ex. maxime)', 400);
   if (r.status >= 400 && r.status < 500) return new ErreurServeur((d && typeof d.detail === 'string' && d.detail) || `${quoi} refusé (${r.status})`, r.status);
   return new ErreurServeur(`Le serveur a répondu ${r.status} (${quoi})`, r.status);
 }
@@ -122,7 +123,7 @@ export function sectionReglages(cfg, { jeton = '', identifiant = '' } = {}) {
     '<form id="f-sv" autocomplete="off" class="reglages-form">' +
     '<p class="texte-doux">Avec le serveur, chaque saisie est enregistrée en une seconde, sans le PC. Tailscale doit être actif sur ce téléphone.</p>' +
     `<label class="champ" for="sv-url"><span>Adresse du serveur</span><input type="url" id="sv-url" value="${esc(c.serveur || '')}" placeholder="https://coach-serveur.tail421ad9.ts.net" autocapitalize="off" autocomplete="off" spellcheck="false"></label>` +
-    `<label class="champ" for="sv-id"><span>Profil</span><input type="text" id="sv-id" value="${esc(c.identifiant || identifiant || '')}" autocapitalize="off" autocomplete="off" spellcheck="false"><small>Ton prénom en minuscules, sans accent (ex. maxime)</small></label>` +
+    `<label class="champ" for="sv-id"><span>Profil</span><input type="text" id="sv-id" value="${esc(c.identifiant || identifiant || '')}" placeholder="maxime" required autocapitalize="off" autocomplete="off" spellcheck="false"><small>Ton prénom en minuscules, sans accent (ex. maxime)</small></label>` +
     `<label class="champ" for="sv-jeton"><span>Jeton d’appareil (facultatif)</span><input type="password" id="sv-jeton" value="${esc(jeton)}" autocapitalize="off" autocomplete="off" spellcheck="false"><small>Seulement si le serveur en exige un</small></label>` +
     '<button class="btn btn-principal btn-large" type="button" data-act="sv-test">Tester et utiliser le serveur</button>' +
     (actif ? '<button class="btn btn-secondaire btn-large" type="button" data-act="sv-oublier">Revenir à GitHub</button>' : '') +

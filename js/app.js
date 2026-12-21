@@ -1543,7 +1543,8 @@ async function testerServeur() {
   const res = $('sv-res'), bt = $('vue').querySelector('[data-act="sv-test"]');
   const dire = (t, ok) => { res.textContent = t; res.className = 'res ' + (ok ? 'res-ok' : 'res-ko'); };
   if (!url) return dire('Adresse invalide : une adresse https:// est attendue (ex. https://coach-serveur.tail421ad9.ts.net).');
-  if (identifiant && !PF.identifiantValide(identifiant)) return dire('Profil invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
+  if (!identifiant) return dire('Renseigne ton profil : ton prénom en minuscules, sans accent (ex. maxime).');
+  if (!PF.identifiantValide(identifiant)) return dire('Profil invalide : minuscules, chiffres et tirets, sans accent (ex. maxime).');
   dire('Test en cours…', true);
   if (bt) { bt.disabled = true; bt.textContent = 'Test…'; }
   const sv = SV.serveur({ url, jeton, identifiant });
