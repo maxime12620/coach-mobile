@@ -7,6 +7,10 @@ export const MSG_TAILSCALE = 'Serveur injoignable : active Tailscale sur le tél
 export const SUIVI_MS = 3000;          // état de la synchro serveur relu toutes les 3 s
 export const SUIVI_MAX = 200;          // au plus 10 min de suivi
 export const CLE_JETON = 'serveur-jeton';
+// D96 : adresse du serveur intégrée à l'appli, jamais saisie (la même une fois ouvert sur Internet par Funnel).
+export const ADRESSE_SERVEUR = 'https://coach-serveur.tail421ad9.ts.net';
+// Refus de connexion et d'administration (D96) : phrase déjà rédigée par le serveur, affichée telle quelle.
+const RE_ACCES = /^(mot_de_passe_|mots_de_passe_|premier_refuse$|connexion_requise$|admin_requis$|profil_|cle_inconnue$|invalid_body$|erreur_serveur$)/;
 
 export class ErreurServeur extends Error {
   /** code : statut HTTP (0 : injoignable) ; erreur : code d'erreur du serveur (« groq_quota »…), s'il y en a un */
@@ -31,8 +35,15 @@ const horsReseau = () => typeof navigator !== 'undefined' && navigator.onLine ==
 async function erreur(r, quoi) {
   let d = null;
   try { d = await r.json(); } catch (e) { /* corps vide ou non JSON */ }
-  if (d && typeof d.error === 'string' && /^(groq_|foods_)/.test(d.error)) return new ErreurServeur(typeof d.detail === 'string' ? d.detail : `${quoi} impossible`, r.status, d.error);
-  if (r.status === 401) return new ErreurServeur('Jeton d’appareil absent ou refusé : vérifie-le dans les réglages', 401);
+  if (d && typeof d.error === 'string' && /^(groq_|foods_|garmin_)/.test(d.error)) return new ErreurServeur(typeof d.detail === 'string' ? d.detail : `${quoi} impossible`, r.status, d.error);
+  if (d && RE_ACCES.test(d.error || '') && typeof d.detail === 'string') {
+    const e = new ErreurServeur(d.detail, r.status, d.error);
+    e.peutDefinir = d.peut_definir === true;  // premier mot de passe de l'administrateur (transition)
+    return e;
+  }
+  // D95 : refus de la clé d'accès, phrase déjà rédigée par le serveur (absente, révoquée, autre profil, trop d'essais)
+  if (d && /^(device_key_|wrong_profile$|too_many_attempts$)/.test(d.error || '') && typeof d.detail === 'string') return new ErreurServeur(d.detail, r.status, d.error);
+  if (r.status === 401) return new ErreurServeur('Connexion refusée par le serveur : reconnecte-toi dans Réglages', 401);
   if (r.status === 403) return new ErreurServeur('Serveur : accès refusé (' + ((d && d.detail) || 'origine non admise') + ')', 403);
   if (r.status === 400 && d && d.error === 'unknown_user') return new ErreurServeur('Profil inconnu du serveur : vérifie ton prénom (ex. maxime)', 400);
   if (r.status === 400 && d && d.error === 'user_required') return new ErreurServeur('Renseigne ton profil (ex. maxime)', 400);
@@ -119,7 +130,72 @@ export function serveur({ url, jeton, identifiant, fetch: f = (...a) => globalTh
       if (!r.ok) throw await erreur(r, 'Analyse du repas');
       return r.json();
     },
+    // D95 : compte Garmin du profil relié au serveur ? → {connecte}
+    async garminEtat() {
+      const r = await appel('/api/garmin/connexion', { headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'État Garmin');
+      return r.json();
+    },
+    // Ticket de la page de connexion Garmin → le serveur l'échange contre ses jetons. Le ticket n'est gardé nulle part.
+    async garminConnecter(ticket, service) {
+      const r = await appel('/api/garmin/connexion', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ ticket, service }) }, Math.max(delaiMs, 60000));
+      if (!r.ok) throw await erreur(r, 'Connexion Garmin');
+      return r.json();
+    },
+    async garminDeconnecter() {
+      const r = await appel('/api/garmin/connexion', { method: 'DELETE', headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'Déconnexion Garmin');
+      return r.json();
+    },
+    // D96 : connexion par profil et mot de passe, administration des profils (backend/src/coach/api/connexion.py)
+    async profils() {
+      const r = await appel('/api/acces/profils', { headers: { Accept: 'application/json' } });
+      if (!r.ok) throw await erreur(r, 'Liste des profils');
+      const d = await r.json();
+      return Array.isArray(d && d.items) ? d.items.filter(p => p && typeof p.id === 'string') : [];
+    },
+    // → {cle, cle_id, profil, prenom}. Le mot de passe ne part que dans ce corps, jamais ailleurs.
+    async connecter(profil, motDePasse, appareil, premier = false) {
+      const r = await appel(premier ? '/api/acces/premier-mot-de-passe' : '/api/acces/connexion', {
+        method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profil, mot_de_passe: motDePasse, appareil }),
+      });
+      if (!r.ok) throw await erreur(r, 'Connexion');
+      return r.json();
+    },
+    async deconnecter() {
+      const r = await appel('/api/acces/deconnexion', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: '{}' });
+      if (!r.ok) throw await erreur(r, 'Déconnexion');
+      return r.json();
+    },
+    async adminEtat() {
+      const r = await appel('/api/acces/admin', { headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'Administration');
+      return r.json();
+    },
+    async admin(quoi, corps) {
+      const r = await appel('/api/acces/admin/' + quoi, { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify(corps) });
+      if (!r.ok) throw await erreur(r, 'Administration');
+      return r.json();
+    },
   };
+}
+
+export const CLE_RE = /^coach1_[0-9a-f]{8}_[A-Za-z0-9_-]{43}$/;
+
+/** Lien de configuration (QR code de mise en service, D95 ; `coach acces creer --qr`) :
+ * coachperso://config?v=1&serveur=…&profil=…&cle=… → {serveur, profil, cle}, ou null s'il est invalide.
+ * Préparé, pas encore branché : l'APK ne déclare pas encore ce lien (docs/serveur.md § 4). Ne fait que préremplir les
+ * réglages ; rien n'est enregistré sans « Tester et utiliser le serveur ». */
+export function lireLienConfig(lien) {
+  let u;
+  try { u = new URL(String(lien || '')); } catch (e) { return null; }
+  if (u.protocol !== 'coachperso:' || (u.hostname || u.pathname.replace(/^\/+/, '')) !== 'config') return null;
+  const p = u.searchParams;
+  if (p.get('v') !== '1') return null;
+  const serveur = normaliserAdresse(p.get('serveur')), profil = p.get('profil') || '', cle = p.get('cle') || '';
+  if (!serveur || !/^[a-z][a-z0-9-]{0,31}$/.test(profil) || !CLE_RE.test(cle)) return null;
+  return { serveur, profil, cle };
 }
 
 /** Suit la synchro du serveur jusqu'à sa fin : relit l'état toutes les `pas` ms (au plus `max` fois). Rend le dernier
@@ -137,20 +213,3 @@ export async function suivreSynchro(transport, { pas = SUIVI_MS, max = SUIVI_MAX
 
 /** Accusé local d'une action que le serveur refuse d'office (corps invalide) : elle quitte la file comme un refus. */
 export const refusLocal = (id, message) => ({ id, result: 'conflict', message, at: new Date().toISOString() });
-
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-
-/** Section « Serveur » des réglages. cfg : réglages du téléphone ; jeton : jeton d'appareil connu (affiché masqué). */
-export function sectionReglages(cfg, { jeton = '', identifiant = '' } = {}) {
-  const c = cfg || {};
-  const actif = !!c.serveur;
-  return `<details class="carte reglages-bloc"><summary><b>Serveur</b><small>${actif ? esc(c.serveur.replace(/^https:\/\//, '')) : 'non utilisé (données par GitHub)'}</small></summary>` +
-    '<form id="f-sv" autocomplete="off" class="reglages-form">' +
-    '<p class="texte-doux">Avec le serveur, chaque saisie est enregistrée en une seconde, sans le PC. Tailscale doit être actif sur ce téléphone.</p>' +
-    `<label class="champ" for="sv-url"><span>Adresse du serveur</span><input type="url" id="sv-url" value="${esc(c.serveur || '')}" placeholder="https://coach-serveur.tail421ad9.ts.net" autocapitalize="off" autocomplete="off" spellcheck="false"></label>` +
-    `<label class="champ" for="sv-id"><span>Profil</span><input type="text" id="sv-id" value="${esc(c.identifiant || identifiant || '')}" placeholder="maxime" required autocapitalize="off" autocomplete="off" spellcheck="false"><small>Ton prénom en minuscules, sans accent (ex. maxime)</small></label>` +
-    `<label class="champ" for="sv-jeton"><span>Jeton d’appareil (facultatif)</span><input type="password" id="sv-jeton" value="${esc(jeton)}" autocapitalize="off" autocomplete="off" spellcheck="false"><small>Seulement si le serveur en exige un</small></label>` +
-    '<button class="btn btn-principal btn-large" type="button" data-act="sv-test">Tester et utiliser le serveur</button>' +
-    (actif ? '<button class="btn btn-secondaire btn-large" type="button" data-act="sv-oublier">Revenir à GitHub</button>' : '') +
-    '<p class="res" id="sv-res" role="status"></p></form></details>';
-}

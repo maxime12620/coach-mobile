@@ -4,12 +4,12 @@
 // Changer VERSION à chaque publication : les anciens caches sont purgés à l'activation.
 // Base d'aliments embarquée (D94, ~3 Mo) : à part, dans DONNEES, mise en cache à sa première lecture (pas à
 // l'installation) puis servie depuis le cache ; gardée d'une version à l'autre tant que son nom (daté) ne change pas.
-const VERSION = 'coach-mobile-v28';
+const VERSION = 'coach-mobile-v30';
 const DONNEES = 'coach-donnees';
 const FICHIERS_DONNEES = ['data/aliments-20261221.dat'];  // = FICHIER de js/base-aliments.js
 const COQUILLE = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/crypto.js', 'js/store.js', 'js/github.js', 'js/plan.js', 'js/vues.js', 'js/muscu.js', 'js/analyse.js', 'js/alim.js', 'js/dictee.js', 'js/dictee-vue.js', 'js/voix.js', 'js/ia.js', 'js/yazio.js', 'js/profil.js', 'js/etat.js', 'js/ui.js', 'js/recherche.js', 'js/propositions.js', 'js/serveur.js', 'js/base-aliments.js',
+  'js/app.js', 'js/crypto.js', 'js/store.js', 'js/github.js', 'js/plan.js', 'js/vues.js', 'js/muscu.js', 'js/analyse.js', 'js/alim.js', 'js/dictee.js', 'js/dictee-vue.js', 'js/voix.js', 'js/ia.js', 'js/yazio.js', 'js/profil.js', 'js/etat.js', 'js/ui.js', 'js/recherche.js', 'js/propositions.js', 'js/serveur.js', 'js/base-aliments.js', 'js/garmin.js', 'js/compte.js',
   'fonts/exo2-600.woff2', 'fonts/exo2-700.woff2', 'fonts/texte-400.woff2', 'fonts/texte-700.woff2',
   'icons/icone-192.png', 'icons/icone-512.png', 'icons/icone-180.png', 'icons/icone-maskable-512.png',
 ];

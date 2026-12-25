@@ -19,6 +19,8 @@ import { pastille, ICONES } from './ui.js';
 import * as RC from './recherche.js';
 import * as BA from './base-aliments.js';
 import * as PR from './propositions.js';
+import * as GM from './garmin.js';
+import * as AC from './compte.js';
 import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
 const Q = new URLSearchParams(location.search);
@@ -53,6 +55,10 @@ const E = {
   yzAl: [],  // aliments choisis hors catalogue (Yazio D88, base ouverte D94), en attendant le catalogue de l'instantané
   // dictée avec IA (D91) : une clé Groq est enregistrée ici ; serveur (D94) : false si le serveur n'a pas de clé
   ia: { cle: false, res: '', ok: false, occupe: false, serveur: null },
+  // D95 : compte Garmin relié au serveur, connexion par la page Garmin (appli Android)
+  gm: { etat: 'inconnu', occupe: false, etape: '', res: '', ok: false, essais: 0, variante: 'mobile', lu: false },
+  // D96 : connexion par profil et mot de passe, compte du téléphone, administration (profil administrateur)
+  ac: AC.etatInitial(),
 };
 
 // ---------- persistance ----------
@@ -137,6 +143,9 @@ async function sel() {
 // MOB-04 : une synchro demandée pendant qu'une autre tourne n'est plus ignorée ; elle repart dès la fin de celle-ci
 // (une saisie faite pendant la synchro d'ouverture part donc tout de suite, sans attendre la minuterie).
 const SYNC = ET.planificateur(syncUneFois);
+// D96 : changée par la connexion et l'effacement. Une synchro partie avant n'écrit plus rien après ses attentes
+// (sinon l'instantané d'un profil déconnecté réapparaîtrait pour le profil suivant).
+let generation = 0;
 function synchroniser(manuel) {
   if (!E.cfg) return Promise.resolve();
   return SYNC.lancer(manuel).catch(e => console.error('synchro', e));
@@ -145,6 +154,7 @@ function synchroniser(manuel) {
 // attendant un accusé ; ni demande de synchro Garmin, ni indicateur « Mise à jour… », ni re-rendu si rien n'a changé).
 async function syncUneFois(manuel) {
   if (!E.cfg) return;
+  const gen = generation, perimee = () => gen !== generation;
   const discret = manuel === 'relecture';
   let change = !discret;
   if (!discret) {
@@ -174,6 +184,7 @@ async function syncUneFois(manuel) {
     } finally { if (recus.length) traiterAcks(recus); }
     // 2. instantané (requête conditionnelle)
     const r = await E.gh.lireInstantane(E.etag);
+    if (perimee()) return;
     if (!r.inchange) {
       change = true;
       let snap = r.snap;
@@ -181,6 +192,7 @@ async function syncUneFois(manuel) {
         let env;
         try { env = JSON.parse(r.texte); } catch (e) { throw new Error('Données reçues illisibles'); }
         snap = await C.dechiffrerJSON(env, E.cfg.phrase);
+        if (perimee()) return;
       }
       E.snap = snap; E.etag = r.etag;
       traiterAcks();
@@ -195,6 +207,7 @@ async function syncUneFois(manuel) {
     const reste = r.quota && r.quota.reste;
     message(reste != null && reste < 500 ? `Limite d’échanges presque atteinte : ${reste} restants pour l’heure` : '');
   } catch (e) {
+    if (perimee()) return;
     change = true;
     E.horsLigne = e.code === 0;
     if (E.horsLigne) message(parServeur() && e.message === SV.MSG_TAILSCALE ? e.message : '');
@@ -202,7 +215,7 @@ async function syncUneFois(manuel) {
     else message(e.message || 'La mise à jour a échoué.', true);
   } finally {
     E.occupe = false;
-    if (!change) { entete(); return; }
+    if (!change || perimee()) { entete(); return; }
     modele(); rendre();
     if (!discret) {
       // appli Android : chaque synchro (bouton ou automatique) cherche aussi une mise à jour (au plus une fois par minute)
@@ -387,7 +400,11 @@ function rendre(defiler) {
   if (!E.cfg || E.ecranPlein === 'reglages') {
     // pas de re-rendu pendant une saisie dans les réglages (retour sur l'appli) : le clavier reste ouvert
     if (vue.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
-    vue.innerHTML = ecranReglages(); return;
+    vue.innerHTML = ecranReglages();
+    if (!E.gm.lu && parServeur() && garminNatif()) lireEtatGarmin();
+    if (!E.cfg && !DEMO && E.ac.profils === null && !E.ac.charge && !E.ac.erreur) chargerProfils();
+    if (parServeur() && SV.CLE_RE.test(jetonServeur) && !E.ac.adminLu) lireAdmin();
+    return;
   }
   if (E.ecranPlein === 'envois') { vue.innerHTML = ecranEnvois(); return; }
   try { localStorage.setItem('coach-vue', E.vue); } catch (e) { /* stockage indisponible : la vue repart sur Aujourd'hui */ }
@@ -1539,13 +1556,18 @@ function ecranReglages() {
     champ('f-phrase', 'Phrase secrète', c0.phrase, 'password') +
     '<button class="btn btn-principal btn-large" type="button" data-act="cfg-test">Vérifier et enregistrer</button>' +
     '<p class="res" id="cfg-res" role="status"></p></form>';
-  const serveur = DEMO ? '' : SV.sectionReglages(E.cfg, { jeton: jetonServeur, identifiant: Q.get('identifiant') || '' });
-  if (!E.cfg) return `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}${serveur}</div>`;
+  if (!E.cfg) return DEMO ? `<div class="reglages"><p class="intro">Bienvenue. Relie ce téléphone à tes données d’entraînement.</p>${form}</div>` : AC.ecranAccueil(E.ac, form);
+  // D96 : avec le serveur, ni connexion GitHub, ni adresse, ni clé à saisir (masquées, gardées pour l'iPhone de Maylis)
+  const sv = !!E.cfg.serveur && !DEMO;
+  const compte = sv ? AC.sectionCompte(E.ac, E.cfg, { prenom: PF.prenomDe(E.snap) || E.cfg.prenom, cle: SV.CLE_RE.test(jetonServeur) }) + AC.sectionAdmin(E.ac)
+    : (DEMO ? '' : `<details class="carte reglages-bloc" id="d-serveur"${E.ac.profils || E.ac.charge || E.ac.erreur ? ' open' : ''}><summary><b>Serveur</b><small>non utilisé (données par GitHub)</small></summary><p class="texte-doux">Avec le serveur, chaque saisie est enregistrée en une seconde, sans le PC. Tailscale doit être actif sur ce téléphone.</p>${AC.formConnexion(E.ac)}</details>`);
   return '<div class="reglages">' +
-    `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO && !E.cfg.serveur ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>` +
-    serveur +
+    (sv ? '' : `<details class="carte reglages-bloc"${!E.cfg.identifiant && !DEMO ? ' open' : ''}><summary><b>Connexion</b><small>${esc(E.cfg.identifiant || 'profil à renseigner')}</small></summary>${form}</details>`) +
+    compte +
+    (DEMO ? '' : GM.sectionGarmin(E.gm, { natif: garminNatif(), serveur: parServeur() })) +
     DT.sectionYazio(E.yz) +
-    DT.sectionIA(E.ia, { serveur: iaServeur() }) +
+    // clé Groq : commune, sur le serveur ; le champ ne revient que si le serveur n'en a pas (repli D94)
+    (iaServeur() ? '' : DT.sectionIA(E.ia, { serveur: parServeur() })) +
     sectionRetours() +
     MAJ.sectionReglages() +
     '<section class="reglages-bloc"><h2 class="titre-section">Ce téléphone</h2><p class="texte-doux">Efface les réglages et les saisies gardées sur ce téléphone. Tes données déjà envoyées ne bougent pas.</p>' +
@@ -1610,6 +1632,7 @@ async function testerServeur() {
   }
   const attente = E.actions.filter(a => a.etat === 'envoyee').length;
   E.cfg = { ...(E.cfg || {}), serveur: url, identifiant };
+  Object.assign(E.gm, { etat: 'inconnu', lu: false, res: '' });  // autre serveur ou profil : état Garmin à relire
   jetonServeur = jeton;
   await garderJeton(jeton);
   await store.ecrire('cfg', E.cfg);
@@ -1637,18 +1660,208 @@ async function oublierServeur() {
   if (E.cfg) synchroniser();
 }
 
+// ---------- connexion par profil et mot de passe, administration (D96) ----------
+// Le serveur est intégré (SV.ADRESSE_SERVEUR). La connexion délivre une clé d'appareil (D95), rangée dans le coffre
+// (garderJeton) ; le mot de passe ne quitte le champ que pour la requête de connexion, il n'est gardé nulle part.
+const rendreReglages = () => { if (!E.cfg || E.ecranPlein === 'reglages') rendre(); };
+// seul le formulaire de connexion est redessiné : le reste des Réglages (volet GitHub ouvert, saisie en cours) ne bouge pas
+function rendreConnexion() {
+  const f = $('f-ac');
+  if (!f) return rendreReglages();
+  f.outerHTML = AC.formConnexion(E.ac, { profilFixe: (E.cfg && E.cfg.serveur && E.cfg.identifiant) || '' });
+}
+const direAc = (id, t, ok) => { const r = $(id); if (r) { r.textContent = t; r.className = 'res ' + (t ? (ok ? 'res-ok' : 'res-ko') : ''); } };
+async function chargerProfils() {
+  if (E.ac.charge) return;
+  E.ac.charge = true; E.ac.erreur = '';
+  rendreConnexion();
+  try {
+    E.ac.profils = await SV.serveur({ url: SV.ADRESSE_SERVEUR }).profils();
+    if (E.ac.profils.length === 1 && !E.ac.choix) E.ac.choix = E.ac.profils[0].id;
+  } catch (e) {
+    console.warn('liste des profils non lue', e && e.code);
+    E.ac.erreur = e.code === 404 ? 'Le serveur n’est pas encore à jour pour la connexion par mot de passe.' : e.message;
+  } finally { E.ac.charge = false; rendreConnexion(); }
+}
+function choisirProfil(id) {
+  Object.assign(E.ac, { choix: id, etape: 'connexion', res: '', ok: false });
+  rendreConnexion();
+  const m = $('ac-mdp'); if (m) m.focus();
+}
+async function connecterCompte() {
+  if (E.ac.occupe) return;
+  const premier = E.ac.etape === 'premier';
+  const profil = (E.cfg && E.cfg.serveur && E.cfg.identifiant) || E.ac.choix;
+  const dire = (t, ok) => { E.ac.res = t; E.ac.ok = !!ok; direAc('ac-res', t, ok); };
+  if (!profil) return dire('Choisis d’abord ton prénom.');
+  if (E.cfg && E.cfg.identifiant && E.cfg.identifiant !== profil) return dire(`Ce téléphone est relié au profil ${E.cfg.identifiant} : efface-le d’abord (en bas des Réglages).`);
+  let mdp;
+  if (premier) {
+    const m1 = ($('ac-mdp1') || {}).value || '', m2 = ($('ac-mdp2') || {}).value || '';
+    const k = AC.controleNouveau(m1, m2); if (k) return dire(k);
+    mdp = m1;
+  } else {
+    mdp = ($('ac-mdp') || {}).value || '';
+    if (!mdp) return dire('Tape ton mot de passe.');
+  }
+  const rester = !$('ac-rester') || $('ac-rester').checked;
+  const bt = document.querySelector('#f-ac [type="submit"]');
+  E.ac.occupe = true; if (bt) { bt.disabled = true; bt.textContent = premier ? 'Enregistrement…' : 'Connexion…'; }
+  dire('', false);
+  let r;
+  try { r = await SV.serveur({ url: SV.ADRESSE_SERVEUR }).connecter(profil, mdp, AC.nomAppareil(), premier); } catch (e) {
+    E.ac.occupe = false;
+    if (e.peutDefinir) { Object.assign(E.ac, { etape: 'premier', res: '', ok: false }); rendreConnexion(); const m = $('ac-mdp1'); if (m) m.focus(); return; }
+    // échec : la saisie reste (pas de nouveau rendu), le bouton revient
+    if (bt) { bt.disabled = false; bt.textContent = premier ? 'Enregistrer et me connecter' : 'Se connecter'; }
+    return dire(e.message || 'Connexion impossible.');
+  }
+  mdp = '';
+  const attente = E.actions.filter(a => a.etat === 'envoyee').length, githubAvant = !!(E.cfg && !E.cfg.serveur);
+  const autreProfil = !E.cfg || E.cfg.identifiant !== r.profil;
+  generation++;
+  jetonServeur = r.cle;
+  // « Rester connecté » décoché : la clé ne vit qu'en mémoire, et le prochain démarrage repasse par la connexion
+  await garderJeton(rester ? r.cle : null);
+  E.cfg = { ...(E.cfg || {}), serveur: SV.ADRESSE_SERVEUR, identifiant: r.profil, prenom: r.prenom || '', session: !rester };
+  await store.ecrire('cfg', E.cfg);
+  PF.demanderPersistance();
+  E.gh = client(E.cfg);
+  if (githubAvant || autreProfil) { E.etag = null; await store.ecrire('etag', null); }
+  if (autreProfil) { E.snap = null; await store.ecrire('snap', null); }
+  Object.assign(E.gm, { etat: 'inconnu', lu: false, res: '' });
+  E.ac = { ...AC.etatInitial(), profils: E.ac.profils };
+  E.ecranPlein = null;
+  if (document.activeElement) document.activeElement.blur();
+  message(githubAvant && attente ? `${attente} envoi${attente > 1 ? 's' : ''} déjà parti${attente > 1 ? 's' : ''} par GitHub attend${attente > 1 ? 'ent' : ''} encore l’accusé du PC.` : '');
+  bandeau('Connecté', r.prenom || r.profil);
+  modele(); rendre();
+  synchroniser(true);
+}
+function demanderDeconnexion() {
+  const n = E.actions.length + E.mu.brouillons.length;
+  ouvrirFeuille('Se déconnecter ?', `<p>Ce téléphone oubliera ton profil et ${n ? '<b>les saisies pas encore envoyées</b>' : 'les données gardées ici'}. Ce qui a déjà été envoyé reste sur le serveur. Pour revenir : ton prénom et ton mot de passe.</p>` +
+    '<div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="ac-deconnecter-ok">Se déconnecter</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>');
+}
+async function deconnecterCompte() {
+  fermerFeuille();
+  let revoquee = true;
+  try { await E.gh.deconnecter(); } catch (e) { revoquee = false; console.warn('clé non révoquée sur le serveur', e && (e.erreur || e.code)); }
+  await effacer();
+  bandeau('Déconnecté', revoquee ? '' : 'serveur injoignable : l’administrateur pourra retirer cet appareil');
+}
+async function lireAdmin() {
+  E.ac.adminLu = true;
+  try { E.ac.admin = await E.gh.adminEtat(); rendreReglages(); } catch (e) {
+    // 403 : pas administrateur (cas normal, rien à montrer) ; 404 : serveur pas encore à jour
+    if (e.code === 403 || e.code === 404) return;
+    console.warn('administration non lue', e && (e.erreur || e.code));
+    // réseau ou refus passager : nouvel essai à un prochain affichage des Réglages, une minute plus tard au plus tôt
+    setTimeout(() => { E.ac.adminLu = false; }, 60e3);
+    if (E.ac.admin) { Object.assign(E.ac, { adminRes: 'Liste des profils non relue : ' + e.message, adminOk: false }); rendreReglages(); }
+  }
+}
+const profilAdmin = id => ((E.ac.admin && E.ac.admin.profils) || []).find(x => x.id === id);
+const appareilAdmin = id => ((E.ac.admin && E.ac.admin.appareils) || []).find(x => x.id === id);
+async function validerAdmin(form) {
+  const quoi = form.dataset.quoi, bt = form.querySelector('[type="submit"]');
+  const dire = (t, ok) => direAc('adm-feuille-res', t, ok);
+  const m1 = ($('adm-mdp1') || {}).value || '', m2 = ($('adm-mdp2') || {}).value || '';
+  let corps, chemin, fait;
+  if (quoi === 'creer') {
+    const prenom = (($('adm-prenom') || {}).value || '').trim(), id = AC.identifiantDe(prenom);
+    if (!prenom) return dire('Donne le prénom.');
+    if (!PF.identifiantValide(id)) return dire('Prénom inutilisable : il doit commencer par une lettre.');
+    corps = { id, prenom, mot_de_passe: m1 }; chemin = 'profils'; fait = `Profil ${prenom} créé.`;
+  } else {
+    const p = profilAdmin(form.dataset.p); if (!p) return dire('Profil introuvable : rouvre les Réglages.');
+    corps = { profil: p.id, mot_de_passe: m1 }; chemin = 'mot-de-passe'; fait = `Mot de passe de ${p.prenom} enregistré.`;
+  }
+  const k = AC.controleNouveau(m1, m2); if (k) return dire(k);
+  if (bt) bt.disabled = true;
+  dire('Enregistrement…', true);
+  try { E.ac.admin = await E.gh.admin(chemin, corps); } catch (e) { if (bt) bt.disabled = false; return dire(e.message); }
+  fermerFeuille();
+  Object.assign(E.ac, { adminRes: fait, adminOk: true });
+  rendreReglages();
+}
+async function revoquerAdmin(id) {
+  const x = appareilAdmin(id);
+  const bt = document.querySelector('[data-act="adm-revoquer-ok"]'); if (bt) bt.disabled = true;
+  try { E.ac.admin = await E.gh.admin('revoquer', { id }); } catch (e) { if (bt) bt.disabled = false; return direAc('adm-feuille-res', e.message, false); }
+  fermerFeuille();
+  if (x && x.actuel) { await effacer(); return bandeau('Ce téléphone est déconnecté', 'son accès vient d’être révoqué'); }
+  Object.assign(E.ac, { adminRes: `Accès de « ${x ? x.appareil : id} » révoqué.`, adminOk: true });
+  rendreReglages();
+}
+
+// ---------- Garmin depuis le téléphone (D95) ----------
+// Page de connexion Garmin dans une fenêtre native à part (le mot de passe reste chez Garmin) → ticket à usage unique →
+// serveur, qui l'échange contre ses jetons. Le ticket n'est ni gardé, ni affiché, ni journalisé.
+const natifGarmin = () => (!DEMO && window.coachNatif && window.coachNatif.garmin) || null;
+const garminNatif = () => !!natifGarmin();
+const majGarmin = p => { Object.assign(E.gm, p); if (E.ecranPlein === 'reglages' || !E.cfg) rendre(); };
+async function lireEtatGarmin() {
+  E.gm.lu = true;
+  try { const r = await E.gh.garminEtat(); majGarmin({ etat: r.connecte ? 'connecte' : 'absent' }); } catch (e) {
+    console.warn('état Garmin non lu', e);
+    // lu reste vrai : pas de nouvel essai à chaque rendu. 404 : serveur pas encore à jour (pas de bouton inutile) ;
+    // autre échec : état inconnu (jamais « non relié » à tort), « Connecter Garmin » reste possible
+    if (e.code === 404) return majGarmin({ etat: 'indispo', res: '' });
+    majGarmin({ etat: 'inconnu', res: 'État Garmin non lu : ' + e.message, ok: false });
+  }
+}
+async function connecterGarmin() {
+  if (E.gm.occupe || !parServeur() || !garminNatif()) return;
+  majGarmin({ occupe: true, etape: 'Page Garmin ouverte…', res: '' });
+  let r;
+  try { r = await natifGarmin().connecter(E.gm.variante); } catch (e) {
+    const m = GM.messageNatif(e);
+    if (!m.annule) console.warn('connexion Garmin (page)', e && e.code);
+    return majGarmin({ occupe: false, etape: '', res: m.message, ok: false, essais: E.gm.essais + (m.annule ? 0 : 1) });
+  }
+  majGarmin({ etape: 'Enregistrement sur le serveur…' });
+  try {
+    const out = await E.gh.garminConnecter(r.ticket, r.service);
+    majGarmin({ occupe: false, etape: '', etat: 'connecte', ok: true, essais: 0,
+      res: 'Garmin relié' + (out && out.compte ? ` (${out.compte})` : '') + '. Première mise à jour lancée.' });
+    bandeau('Garmin relié', 'mise à jour en cours');
+    synchroniser(true);
+  } catch (e) {
+    console.warn('connexion Garmin (serveur)', e && e.erreur);
+    majGarmin({ occupe: false, etape: '', res: e.message, ok: false, essais: E.gm.essais + 1 });
+  }
+}
+function demanderDeconnexionGarmin() {
+  ouvrirFeuille('Déconnecter Garmin ?', '<p>Le serveur oubliera l’accès à ton compte Garmin : plus aucune nouvelle activité n’arrivera tant que tu ne le relies pas à nouveau. Tes données déjà récupérées restent.</p>' +
+    '<div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="gm-deconnecter-ok">Déconnecter Garmin</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>');
+}
+async function deconnecterGarmin() {
+  fermerFeuille();
+  majGarmin({ occupe: true, etape: 'Déconnexion…', res: '' });
+  try {
+    await E.gh.garminDeconnecter();
+    try { await natifGarmin().effacerSession(); } catch (e) { console.warn('cookies Garmin non effacés', e); }
+    majGarmin({ occupe: false, etape: '', etat: 'absent', res: 'Garmin déconnecté.', ok: true });
+  } catch (e) { majGarmin({ occupe: false, etape: '', res: e.message, ok: false }); }
+}
+
 function demanderEffacement() {
   ouvrirFeuille('Tout effacer de ce téléphone ?', `<p>Les réglages et ${E.actions.length || E.mu.brouillons.length ? '<b>les saisies pas encore envoyées</b>' : 'les données gardées'} seront effacés de ce téléphone. Ce qui a déjà été envoyé ne bouge pas.</p>` +
     '<div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="effacer-ok">Tout effacer</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>');
 }
 async function effacer() {
   fermerFeuille();
+  generation++;
   await store.toutEffacer();
   if (yazio) await yazio.deconnecter();
   try { await garderCleIA(null); } catch (e) { console.error('clé IA non effacée'); }
   E.ia.res = '';
   if (coffre()) await coffre().effacer(SV.CLE_JETON);
   jetonServeur = '';
+  if (garminNatif()) { try { await natifGarmin().effacerSession(); } catch (e) { console.warn('cookies Garmin non effacés', e); } }
+  Object.assign(E.gm, { etat: 'inconnu', occupe: false, etape: '', res: '', ok: false, essais: 0, variante: 'mobile', lu: false });
+  E.ac = AC.etatInitial();
   Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null; E.yzAl = [];
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
@@ -1727,6 +1940,26 @@ async function agir(t) {
     case 'cfg-test': return testerEtEnregistrer();
     case 'sv-test': return testerServeur();
     case 'sv-oublier': return oublierServeur();
+    case 'ac-profils': E.ac.erreur = ''; return chargerProfils();
+    case 'ac-profil': return choisirProfil(t.dataset.p);
+    case 'mdp-voir': {
+      const i = $(t.dataset.for); if (!i) return;
+      const voir = i.type === 'password'; i.type = voir ? 'text' : 'password';
+      t.textContent = voir ? 'Masquer' : 'Afficher'; t.setAttribute('aria-pressed', String(voir));
+      t.setAttribute('aria-label', voir ? 'Masquer le mot de passe' : 'Afficher le mot de passe'); i.focus(); return;
+    }
+    case 'ac-retour': Object.assign(E.ac, { etape: 'connexion', res: '' }); return rendreConnexion();
+    case 'ac-ouvrir': E.ac.ouvert = true; rendreReglages(); { const m = $('ac-mdp'); if (m) m.focus(); } return;
+    case 'ac-deconnecter': return demanderDeconnexion();
+    case 'ac-deconnecter-ok': return deconnecterCompte();
+    case 'adm-mdp': { const p = profilAdmin(t.dataset.p); return p && ouvrirFeuille(`Mot de passe de ${p.prenom}`, AC.feuilleMotDePasse(p)); }
+    case 'adm-creer': return ouvrirFeuille('Créer un profil', AC.feuilleCreer());
+    case 'adm-revoquer': { const x = appareilAdmin(t.dataset.id); return x && ouvrirFeuille('Révoquer cet appareil ?', AC.feuilleRevoquer(x)); }
+    case 'adm-revoquer-ok': return revoquerAdmin(t.dataset.id);
+    case 'gm-connecter': return connecterGarmin();
+    case 'gm-deconnecter': return demanderDeconnexionGarmin();
+    case 'gm-deconnecter-ok': return deconnecterGarmin();
+    case 'gm-variante': return majGarmin({ variante: E.gm.variante === 'portail' ? 'mobile' : 'portail', res: '' });
     case 'effacer': return demanderEffacement();
     case 'effacer-ok': return effacer();
     case 'suppr': return s && confirmerSuppression('Supprimer cette séance ?', `${nomSeance(s)} du ${jl(s.d)} sera retirée du plan.`, 'suppr-ok');
@@ -1760,7 +1993,17 @@ document.addEventListener('click', e => {
 // Courbe de l'analyse : lecture au doigt (glisser) ou à la souris.
 c.addEventListener('pointermove', e => { const sv = e.target.closest && e.target.closest('#an-cv svg'); if (sv) lireCourbe(sv, e.clientX); });
 c.addEventListener('pointerdown', e => { const sv = e.target.closest && e.target.closest('#an-cv svg'); if (sv) lireCourbe(sv, e.clientX); });
-document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'f-cfg') testerEtEnregistrer(); });
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  if (e.target.id === 'f-cfg') testerEtEnregistrer();
+  else if (e.target.id === 'f-ac') connecterCompte();
+  else if (e.target.id === 'f-adm') validerAdmin(e.target);
+});
+// D96 : section « Serveur » d'un téléphone sur GitHub : la liste des profils n'est lue qu'à l'ouverture
+document.addEventListener('toggle', e => {
+  if (e.target.id === 'd-admin') E.ac.adminOuvert = e.target.open;
+  if (e.target.id === 'd-serveur' && e.target.open && !E.ac.profils && !E.ac.charge) { E.ac.erreur = ''; chargerProfils(); }
+}, true);
 document.addEventListener('input', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, false); });
 document.addEventListener('input', e => { const t = e.target.closest('[data-al]'); if (t) saisieAlim(t); });
 document.addEventListener('input', e => {  // repas dictés : texte tapé sans micro, quantités et kcal des lignes
@@ -1985,6 +2228,7 @@ async function demarrer() {
   await chargerCleIA();
   E.snap = await store.lire('snap') || null;
   E.etag = await store.lire('etag') || null;
+  if (E.cfg && E.cfg.serveur && E.cfg.session && !DEMO) { E.cfg = null; await store.ecrire('cfg', null); await garderJeton(null); }
   if (E.cfg && E.cfg.serveur) jetonServeur = await lireJeton();
   if (E.cfg) E.gh = client(E.cfg);
   if (E.snap) traiterAcks();

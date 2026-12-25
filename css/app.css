@@ -192,6 +192,9 @@ button.ligne:active { background: var(--c-bordure); }
 /* ---------- composants : champs, cases, segmenté ---------- */
 .champ { display: block; margin-top: var(--e-3); }
 .champ > span { display: block; font-size: var(--t-14); color: var(--c-texte-doux); margin-bottom: var(--e-1); }
+/* D96 : choix du profil (connexion), groupe sans cadre, légende comme une étiquette */
+fieldset.champ { border: 0; padding: 0; margin: 0 0 var(--e-3); min-width: 0; }
+fieldset.champ > legend { padding: 0; font-size: var(--t-14); color: var(--c-texte-doux); margin-bottom: var(--e-1); }
 .champ > small { display: block; font-size: var(--t-12); color: var(--c-texte-doux); margin-top: var(--e-1); }
 .champ input, .champ select, .champ textarea, .fm input[type=text], .fm input[type=search], .fm input[type=password], .fm textarea, .fm select, .cb input {
   display: block; width: 100%; min-height: var(--tactile-large); padding: var(--e-2) var(--e-3);
@@ -914,3 +917,11 @@ details.reglages-bloc[open] { padding-bottom: var(--e-4); }
 .dt-total b { color: var(--c-texte-fort); }
 .dt-total .dt-reste { color: var(--c-info-texte); font-weight: 700; }
 .sources-donnees { font-size: var(--t-12, 12px); text-align: center; margin: var(--e-4, 16px) 0; }
+
+/* Connexion : bouton Afficher dans le champ mot de passe, case « Rester connecté » */
+.champ > label { display: block; font-size: var(--t-14); color: var(--c-texte-doux); margin-bottom: var(--e-1); }
+.mdp-zone { position: relative; }
+.mdp-zone input { padding-right: 6.5rem; }
+.mdp-voir { position: absolute; top: 0; right: 0; height: 100%; min-width: var(--tactile-large); padding: 0 var(--e-3); border: 0; background: none; color: var(--c-primaire); font-size: var(--t-14); font-weight: 600; }
+.cb-ligne { display: flex; align-items: center; gap: var(--e-2); min-height: var(--tactile-large); margin: 0 0 var(--e-3); font-size: var(--t-16); color: var(--c-texte-fort); }
+.cb-ligne input { width: 1.25rem; height: 1.25rem; accent-color: var(--c-primaire); }
