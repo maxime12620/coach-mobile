@@ -43,7 +43,7 @@ async function erreur(r, quoi) {
   }
   // D95 : refus de la clé d'accès, phrase déjà rédigée par le serveur (absente, révoquée, autre profil, trop d'essais)
   if (d && /^(device_key_|wrong_profile$|too_many_attempts$)/.test(d.error || '') && typeof d.detail === 'string') return new ErreurServeur(d.detail, r.status, d.error);
-  if (r.status === 401) return new ErreurServeur('Connexion refusée par le serveur : reconnecte-toi dans Réglages', 401);
+  if (r.status === 401) return new ErreurServeur('Connexion refusée par le serveur : reconnecte-toi', 401);
   if (r.status === 403) return new ErreurServeur('Serveur : accès refusé (' + ((d && d.detail) || 'origine non admise') + ')', 403);
   if (r.status === 400 && d && d.error === 'unknown_user') return new ErreurServeur('Profil inconnu du serveur : vérifie ton prénom (ex. maxime)', 400);
   if (r.status === 400 && d && d.error === 'user_required') return new ErreurServeur('Renseigne ton profil (ex. maxime)', 400);

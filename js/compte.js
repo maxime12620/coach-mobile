@@ -140,3 +140,9 @@ export function feuilleRevoquer(x) {
     `<div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="adm-revoquer-ok" data-id="${esc(x.id)}">Révoquer</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>` +
     res('adm-feuille-res', '', false);
 }
+
+/** Écran plein à l'ouverture quand le serveur refuse la clé du téléphone (absente, révoquée) : connexion directe. */
+export function ecranReconnexion(ac, prenom, form) {
+  return `<div class="reglages"><p class="intro">Bonjour ${esc(prenom || '')}. Connecte-toi pour retrouver tes entraînements.</p>` +
+    `<section class="carte reglages-bloc"><h2 class="titre-section">Connexion</h2>${form}</section></div>`;
+}

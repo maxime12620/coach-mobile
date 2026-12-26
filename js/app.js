@@ -210,6 +210,11 @@ async function syncUneFois(manuel) {
     if (perimee()) return;
     change = true;
     E.horsLigne = e.code === 0;
+    // Clé absente, refusée ou révoquée (exigence active) : l'écran de connexion s'ouvre tout seul, pas de détour par Réglages
+    if (parServeur() && e.code === 401 && !DEMO) {
+      if (!E.reconnexion) { E.reconnexion = true; E.ecranPlein = null; Object.assign(E.ac, { etape: 'connexion', res: '', ok: false, occupe: false }); message(''); rendre(); }
+      return;
+    }
     if (E.horsLigne) message(parServeur() && e.message === SV.MSG_TAILSCALE ? e.message : '');
     else if (e.code === 404 && !E.snap) message('Aucune donnée publiée pour ce profil pour l’instant.', true);
     else message(e.message || 'La mise à jour a échoué.', true);
@@ -404,6 +409,11 @@ function rendre(defiler) {
     if (!E.gm.lu && parServeur() && garminNatif()) lireEtatGarmin();
     if (!E.cfg && !DEMO && E.ac.profils === null && !E.ac.charge && !E.ac.erreur) chargerProfils();
     if (parServeur() && SV.CLE_RE.test(jetonServeur) && !E.ac.adminLu) lireAdmin();
+    return;
+  }
+  if (E.reconnexion && parServeur()) {
+    if (vue.contains(document.activeElement) && /INPUT/.test(document.activeElement.tagName)) return;
+    vue.innerHTML = AC.ecranReconnexion(E.ac, E.cfg.prenom || PF.prenomDe(E.snap) || E.cfg.identifiant, AC.formConnexion(E.ac, { profilFixe: E.cfg.identifiant }));
     return;
   }
   if (E.ecranPlein === 'envois') { vue.innerHTML = ecranEnvois(); return; }
@@ -1731,7 +1741,7 @@ async function connecterCompte() {
   if (autreProfil) { E.snap = null; await store.ecrire('snap', null); }
   Object.assign(E.gm, { etat: 'inconnu', lu: false, res: '' });
   E.ac = { ...AC.etatInitial(), profils: E.ac.profils };
-  E.ecranPlein = null;
+  E.ecranPlein = null; E.reconnexion = false;
   if (document.activeElement) document.activeElement.blur();
   message(githubAvant && attente ? `${attente} envoi${attente > 1 ? 's' : ''} déjà parti${attente > 1 ? 's' : ''} par GitHub attend${attente > 1 ? 'ent' : ''} encore l’accusé du PC.` : '');
   bandeau('Connecté', r.prenom || r.profil);

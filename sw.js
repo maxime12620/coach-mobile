@@ -4,7 +4,7 @@
 // Changer VERSION à chaque publication : les anciens caches sont purgés à l'activation.
 // Base d'aliments embarquée (D94, ~3 Mo) : à part, dans DONNEES, mise en cache à sa première lecture (pas à
 // l'installation) puis servie depuis le cache ; gardée d'une version à l'autre tant que son nom (daté) ne change pas.
-const VERSION = 'coach-mobile-v30';
+const VERSION = 'coach-mobile-v31';
 const DONNEES = 'coach-donnees';
 const FICHIERS_DONNEES = ['data/aliments-20261221.dat'];  // = FICHIER de js/base-aliments.js
 const COQUILLE = [
