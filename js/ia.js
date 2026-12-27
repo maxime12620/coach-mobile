@@ -80,9 +80,9 @@ export function indiceAudio(foods) {
 }
 
 /** Son → texte. */
-export async function transcrire(cle, blob, { fetch: f = globalThis.fetch, foods = [], nom = 'repas.webm', serveur = null } = {}) {
+export async function transcrire(cle, blob, { fetch: f = globalThis.fetch, foods = [], nom = 'repas.webm', serveur = null, indice = null } = {}) {
   if (serveur) {
-    const t = await parServeur(() => serveur.iaTranscrire(blob, nom, indiceAudio(foods)));
+    const t = await parServeur(() => serveur.iaTranscrire(blob, nom, indice || indiceAudio(foods)));
     if (typeof t !== 'string') throw new ErreurIA('format', MESSAGES.format);
     return t.trim();
   }
@@ -92,7 +92,7 @@ export async function transcrire(cle, blob, { fetch: f = globalThis.fetch, foods
   fd.append('language', 'fr');
   fd.append('response_format', 'json');
   fd.append('temperature', '0');
-  const p = indiceAudio(foods); if (p) fd.append('prompt', p);
+  const p = indice || indiceAudio(foods); if (p) fd.append('prompt', p);
   const r = await appel(f, cle, '/audio/transcriptions', { method: 'POST', body: fd }, 60000);
   if (!r || typeof r.text !== 'string') throw new ErreurIA('format', MESSAGES.format);
   return r.text.trim();

@@ -35,7 +35,7 @@ const horsReseau = () => typeof navigator !== 'undefined' && navigator.onLine ==
 async function erreur(r, quoi) {
   let d = null;
   try { d = await r.json(); } catch (e) { /* corps vide ou non JSON */ }
-  if (d && typeof d.error === 'string' && /^(groq_|foods_|garmin_)/.test(d.error)) return new ErreurServeur(typeof d.detail === 'string' ? d.detail : `${quoi} impossible`, r.status, d.error);
+  if (d && typeof d.error === 'string' && /^(groq_|foods_|garmin_|coach_)/.test(d.error)) return new ErreurServeur(typeof d.detail === 'string' ? d.detail : `${quoi} impossible`, r.status, d.error);
   if (d && RE_ACCES.test(d.error || '') && typeof d.detail === 'string') {
     const e = new ErreurServeur(d.detail, r.status, d.error);
     e.peutDefinir = d.peut_definir === true;  // premier mot de passe de l'administrateur (transition)
@@ -128,6 +128,41 @@ export function serveur({ url, jeton, identifiant, fetch: f = (...a) => globalTh
     async iaExtraire(corps) {
       const r = await appel('/api/mobile/ia/extraire', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify(corps) }, Math.max(delaiMs, 70000));
       if (!r.ok) throw await erreur(r, 'Analyse du repas');
+      return r.json();
+    },
+    // D97 : coach IA (Groq par le serveur). État : messages, propositions, mémoire, quota, disponibilité.
+    async coachEtat() {
+      const r = await appel('/api/mobile/coach', { headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'Coach');
+      return r.json();
+    },
+    // Un message → {messages: [le sien, la réponse], propositions, quota}. 10 à 30 s (Groq, nouvel essai si plafond).
+    async coachMessage(texte, oral) {
+      const r = await appel('/api/mobile/coach/message', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ texte, oral: !!oral }) }, Math.max(delaiMs, 90000));
+      if (!r.ok) throw await erreur(r, 'Message au coach');
+      return r.json();
+    },
+    async coachDecider(id, decision) {
+      const r = await appel('/api/mobile/coach/propositions/' + encodeURIComponent(id), { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ decision }) }, Math.max(delaiMs, 30000));
+      if (!r.ok) throw await erreur(r, 'Décision');
+      return r.json();
+    },
+    // Mémoire : ajout (id absent), correction (texte), effacement (texte null)
+    async coachMemoire(id, texte, kind) {
+      const chemin = '/api/mobile/coach/memoire' + (id != null ? '/' + encodeURIComponent(id) : '');
+      const methode = id == null ? 'POST' : texte == null ? 'DELETE' : 'PUT';
+      const r = await appel(chemin, { method: methode, headers: entetes({ 'Content-Type': 'application/json' }), ...(methode === 'DELETE' ? {} : { body: JSON.stringify({ text: texte, kind }) }) });
+      if (!r.ok) throw await erreur(r, 'Mémoire du coach');
+      return r.json();
+    },
+    async coachSupprimerSeance(id) {
+      const r = await appel('/api/mobile/coach/seances/' + encodeURIComponent(id), { method: 'DELETE', headers: entetes() });
+      if (!r.ok) throw await erreur(r, 'Suppression');
+      return r.json();
+    },
+    async coachEffacer() {
+      const r = await appel('/api/mobile/coach/effacer', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: '{}' });
+      if (!r.ok) throw await erreur(r, 'Effacement');
       return r.json();
     },
     // D95 : compte Garmin du profil relié au serveur ? → {connecte}

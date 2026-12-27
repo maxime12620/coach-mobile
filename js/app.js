@@ -21,6 +21,7 @@ import * as BA from './base-aliments.js';
 import * as PR from './propositions.js';
 import * as GM from './garmin.js';
 import * as AC from './compte.js';
+import * as CO from './coach.js';
 import { vPlanning, vAujourdhui, detail, detailHors, nomSeance, formRessenti, ressentiSeance, carteRessenti, niv3, dlgEdition, dlgLien, TYPES_MUSCU } from './vues.js';
 
 const Q = new URLSearchParams(location.search);
@@ -59,6 +60,8 @@ const E = {
   gm: { etat: 'inconnu', occupe: false, etape: '', res: '', ok: false, essais: 0, variante: 'mobile', lu: false },
   // D96 : connexion par profil et mot de passe, compte du téléphone, administration (profil administrateur)
   ac: AC.etatInitial(),
+  // D97 : coach IA (Groq par le serveur) : discussion, propositions, mémoire
+  co: CO.etatInitial(),
 };
 
 // ---------- persistance ----------
@@ -322,7 +325,9 @@ const quand = d => {
   const meme = (a, b) => a.toDateString() === b.toDateString();
   return meme(d, auj) ? 'à ' + heure(d) : meme(d, hier) ? 'hier à ' + heure(d) : `le ${d.getDate()}/${String(d.getMonth() + 1).padStart(2, '0')} à ${heure(d)}`;
 };
-const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu'], ['alim', 'Alimentation']];
+const VUES = [['jour', 'Aujourd’hui'], ['plan', 'Planning'], ['muscu', 'Muscu'], ['alim', 'Alimentation'], ['coach', 'Coach']];
+// D97 : l'onglet Coach n'existe qu'avec le serveur (le coach IA passe par lui ; Maylis sur GitHub ne l'a pas)
+const vuesVisibles = () => VUES.filter(v => v[0] !== 'coach' || parServeur());
 const ANCIENNES = { fil: 'plan', agenda: 'plan', focus: 'plan' };
 const editeurMuscu = () => E.vue === 'muscu' && !E.ecranPlein && (!!brouillon() || E.mu.choix);
 function titreEcran() {
@@ -331,7 +336,7 @@ function titreEcran() {
   if (E.ecranPlein === 'envois') return 'Envois';
   if (E.vue === 'muscu' && E.mu.choix) return 'Nouvelle séance';
   if (E.vue === 'muscu' && brouillon()) { const b = brouillon(); return MU.libTyp(E.snap, b.typ) || 'Muscu'; }
-  return (VUES.find(v => v[0] === E.vue) || VUES[0])[1];
+  return (vuesVisibles().find(v => v[0] === E.vue) || VUES[0])[1];
 }
 const cocheActive = () => (E.coche && E.coche.fin > Date.now() ? E.coche.texte : null);
 const resume = () => ET.resumeSynchro({ actions: E.actions, brouillons: E.mu.brouillons, historique: E.historique, occupe: E.occupe || E.synchroServeur, horsLigne: E.horsLigne || E.horsLigneForce, erreur: E.msgErr ? E.msg : '', derniere: E.derniere, coche: cocheActive() });
@@ -378,14 +383,19 @@ function barreOnglets() {
   sel.hidden = !E.cfg;
   if (!E.cfg) { sel.innerHTML = ''; return; }
   const nMu = E.mu.brouillons.filter(b => ET.brouillonNonEnvoye(b) || b.erreur).length;
-  sel.innerHTML = VUES.map(([k, n]) => {
+  const V = vuesVisibles();
+  sel.style.gridTemplateColumns = `repeat(${V.length}, minmax(0, 1fr))`;
+  sel.classList.toggle('n5', V.length >= 5);  // cinq onglets : libellés un peu plus serrés (360 px sans troncature)
+  sel.innerHTML = V.map(([k, n]) => {
     const on = k === E.vue && !E.ecranPlein;
     const badge = k === 'muscu' && nMu ? `<span class="onglet-pastille" aria-label="${nMu} pas envoyée${nMu > 1 ? 's' : ''}">${nMu}</span>` : '';
     return `<button type="button" data-v="${k}"${on ? ' aria-current="page"' : ''}>${ICONES[k]}<span>${n}</span>${badge}</button>`;
   }).join('');
 }
 function allerVue(v) {
+  if (E.vue === 'coach' && v !== 'coach') annulerMicroCoach();
   E.ecranPlein = null; E.vue = v; E.planPlace = false;
+  if (v === 'coach') chargerCoach();  // relu à chaque ouverture (propositions décidées ailleurs)
   scrollTo({ top: 0 }); rendre(true);
 }
 // Planning : la semaine en cours en haut de l'écran, le passé au-dessus (en remontant), la suite en dessous.
@@ -417,7 +427,9 @@ function rendre(defiler) {
     return;
   }
   if (E.ecranPlein === 'envois') { vue.innerHTML = ecranEnvois(); return; }
+  if (E.vue === 'coach' && !parServeur()) E.vue = 'jour';
   try { localStorage.setItem('coach-vue', E.vue); } catch (e) { /* stockage indisponible : la vue repart sur Aujourd'hui */ }
+  if (E.vue === 'coach') return rendreCoach();
   const M = E.M;
   if (E.vue === 'muscu' && E.snap) {
     // pas de re-rendu pendant une saisie (synchro en arrière-plan) : le clavier et la valeur tapée restent
@@ -576,6 +588,198 @@ function fermetureExterieure(fondEl, fermerFn) {
 }
 fermetureExterieure(fond, () => fermer());
 addEventListener('popstate', () => { if (ouverte) fermer(true); });
+
+// ---------- D97 : coach IA (Groq par le serveur) ----------
+const microCoachPossible = () => VX.enregistrementPossible();
+let recCoach = null;
+// Construit l'écran la première fois ; ensuite seul le fil et la zone de saisie changent (le clavier reste ouvert).
+function rendreCoach() {
+  const vue = $('vue');
+  if (!vue.querySelector('.co')) {
+    vue.innerHTML = CO.vue(E.co, { micro: microCoachPossible() });
+    E.co.nVus = -1;
+    if (!E.co.etat && !E.co.charge) chargerCoach();
+    return majCoach();
+  }
+  majCoach();
+}
+function majCoach() {
+  const f = $('co-fil'); if (!f) return;
+  const n = ((E.co.etat && E.co.etat.messages) || []).length + (E.co.attente ? 1 : 0);
+  f.innerHTML = CO.fil(E.co);
+  const s = $('co-saisie'), txt = $('co-txt'), avait = !!txt && document.activeElement === txt;
+  if (s) s.outerHTML = CO.saisie(E.co, { micro: microCoachPossible() });
+  const t2 = $('co-txt');
+  if (t2) { ajusterChamp(t2); if (avait && !t2.disabled) { t2.focus(); t2.setSelectionRange(t2.value.length, t2.value.length); } }
+  // en bas seulement quand un message s'ajoute (la lecture d'un ancien message n'est pas interrompue)
+  if (n !== E.co.nVus) { E.co.nVus = n; requestAnimationFrame(() => scrollTo({ top: document.body.scrollHeight })); }
+}
+const ajusterChamp = t => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px'; };
+async function chargerCoach() {
+  if (!parServeur() || E.co.charge) return;
+  const sv = E.gh;
+  E.co.charge = true; E.co.erreurEtat = ''; if (E.vue === 'coach') majCoach();
+  try { const e = await sv.coachEtat(); if (E.gh === sv) E.co.etat = e; }
+  catch (e) { if (E.gh === sv) E.co.erreurEtat = CO.messageErreur(e); }
+  finally { E.co.charge = false; if (E.vue === 'coach' && !E.ecranPlein) rendreCoach(); }
+}
+async function envoyerCoach(texte, oral) {
+  texte = String(texte || '').trim();
+  if (!texte || E.co.envoi || !parServeur()) return;
+  const sv = E.gh, tmp = { id: 'tmp', role: 'user', content: texte, oral: !!oral, status: 'pending' };
+  const base = E.co.etat || { messages: [], propositions: [], memoire: [] };
+  Object.assign(E.co, { envoi: true, erreur: '', attente: 'Le coach réfléchit… (quelques secondes)', texte: '' });
+  E.co.etat = { ...base, messages: [...(base.messages || []), tmp] };
+  majCoach();
+  const sansTmp = () => ({ ...E.co.etat, messages: (E.co.etat.messages || []).filter(m => m !== tmp) });
+  try {
+    const r = await sv.coachMessage(texte, oral);
+    if (E.gh !== sv) return;
+    E.co.etat = CO.fusionner(sansTmp(), r);
+  } catch (e) {
+    if (E.gh !== sv) return;
+    E.co.etat = sansTmp();
+    E.co.erreur = CO.messageErreur(e);
+    // délai dépassé ou réseau coupé : le serveur a peut-être répondu quand même ; on relit avant de proposer un
+    // renvoi (sinon les propositions seraient faites deux fois)
+    let recu = false;
+    if (e.code === 0 || e.code === 'adresse' || e.code >= 500) {
+      try {
+        const etat = await sv.coachEtat();
+        if (E.gh !== sv) return;
+        E.co.etat = etat;
+        const der = [...(etat.messages || [])].reverse().find(m => m.role === 'user');
+        recu = !!der && der.content === texte && der.status === 'complete';
+        if (recu) E.co.erreur = '';
+      } catch (e2) { /* serveur toujours injoignable : le message revient dans le champ, à renvoyer */ }
+    }
+    if (!recu) E.co.texte = texte;  // rien n'est perdu : le message revient dans le champ, à renvoyer
+  } finally {
+    if (E.gh === sv) {
+      E.co.envoi = false; E.co.attente = '';
+      if (E.vue === 'coach' && !E.ecranPlein) {
+        majCoach();
+        const x = $('co-txt'); if (x && !oral && x.offsetParent) x.focus();  // le clavier revient pour la suite
+      }
+    }
+  }
+}
+async function microCoach() {
+  if (E.co.ecoute) { const r = recCoach; recCoach = null; if (r) r.arreter(); return; }  // arrêt : le son part
+  E.co.erreur = '';
+  let rec;
+  try {
+    rec = await VX.enregistrer({
+      temps: ms => { E.co.temps = VX.duree(ms); const p = document.querySelector('.co-ecoute'); if (p) p.lastChild.textContent = 'Je t’écoute… ' + E.co.temps; },
+      fin: (blob, type) => audioCoach(blob, type),
+    });
+  } catch (e) { E.co.erreur = `${e.message} Écris ton message.`; return majCoach(); }
+  if (E.vue !== 'coach') { rec.arreter(true); return; }
+  recCoach = rec; E.co.ecoute = true; E.co.temps = VX.duree(0);
+  majCoach();
+}
+function annulerMicroCoach() {
+  if (!recCoach) return;
+  const r = recCoach; recCoach = null; E.co.ecoute = false; E.co.temps = '';
+  r.arreter(true);
+  if (E.vue === 'coach') majCoach();
+}
+async function audioCoach(blob, type) {
+  E.co.ecoute = false; E.co.temps = ''; recCoach = null;
+  if (!blob || blob.size < 500) { E.co.erreur = 'Rien n’a été enregistré.'; return majCoach(); }
+  const sv = E.gh;
+  E.co.attente = 'Transcription…'; majCoach();
+  let texte = '';
+  try { texte = await IA.transcrire(null, blob, { nom: `coach.${VX.extension(type)}`, serveur: sv, indice: CO.INDICE_AUDIO }); }
+  catch (e) { E.co.attente = ''; E.co.erreur = `${IA.messageIA(e)} Le son n’a pas pu être transcrit : écris ton message.`; return majCoach(); }
+  E.co.attente = '';
+  if (E.gh !== sv) return;
+  if (!texte) { E.co.erreur = 'Rien entendu dans l’enregistrement.'; return majCoach(); }
+  return envoyerCoach(texte, true);
+}
+async function deciderCoach(id, decision) {
+  if (E.co.decision[id]) return;
+  const sv = E.gh;
+  E.co.decision[id] = decision; E.co.erreur = ''; majCoach();
+  try {
+    const p = await sv.coachDecider(id, decision);
+    if (E.gh !== sv) return;
+    E.co.etat = CO.remplacerProposition(E.co.etat, p);
+    if (decision === 'accept' && p.kind === 'memoire') chargerCoach();  // « Ce que le coach retient » à jour
+    else if (decision === 'accept') synchroniser('relecture');  // planning, charge, propositions du plan à jour
+  } catch (e) {
+    if (E.gh !== sv) return;
+    E.co.erreur = CO.messageErreur(e);
+    if (e.code === 409) { delete E.co.decision[id]; return chargerCoach(); }  // décidée ailleurs ou plus valable
+  } finally { if (E.gh === sv) { delete E.co.decision[id]; if (E.vue === 'coach') majCoach(); } }
+}
+const feuilleCoach = () => ouvrirFeuille('Ce que le coach retient', CO.feuilleMemoire(E.co));
+async function memoireCoach(op, id) {
+  const sv = E.gh;
+  try {
+    if (op === 'ajouter') {
+      const txt = ($('co-mem-new') || {}).value || '', kind = ($('co-mem-kind') || {}).value || 'autre';
+      if (!txt.trim()) return;
+      const m = await sv.coachMemoire(null, txt, kind);
+      E.co.etat = { ...E.co.etat, memoire: [...((E.co.etat && E.co.etat.memoire) || []), m] };
+      E.co.memAjout = false;
+    } else if (op === 'corriger') {
+      const txt = ($('co-mem-txt') || {}).value || '';
+      if (!txt.trim()) return;
+      const m = await sv.coachMemoire(id, txt);
+      E.co.etat = { ...E.co.etat, memoire: E.co.etat.memoire.map(x => (x.id === id ? m : x)) };
+      E.co.memEdit = null;
+    } else if (op === 'effacer') {
+      await sv.coachMemoire(id, null);
+      E.co.etat = { ...E.co.etat, memoire: E.co.etat.memoire.filter(x => x.id !== id) };
+    }
+    feuilleCoach(); majCoach();
+  } catch (e) {
+    $('feuille-c').insertAdjacentHTML('afterbegin', `<p class="texte-danger" role="alert">${esc(CO.messageErreur(e))}</p>`);
+  }
+}
+async function effacerDiscussion() {
+  const sv = E.gh;
+  try { await sv.coachEffacer(); fermerFeuille(); E.co.etat = null; await chargerCoach(); bandeau('Discussion effacée', ''); }
+  catch (e) { $('feuille-c').insertAdjacentHTML('afterbegin', `<p class="texte-danger" role="alert">${esc(CO.messageErreur(e))}</p>`); }
+}
+async function supprimerDeclaree(id) {
+  fermerFeuille(); fermer();
+  try { await E.gh.coachSupprimerSeance(id); bandeau('Séance supprimée', ''); await synchroniser('relecture'); }
+  catch (e) { message('Suppression impossible : ' + CO.messageErreur(e), true); }
+}
+function agirCoach(a, t) {
+  const id = t.dataset.p ? +t.dataset.p : t.dataset.id ? +t.dataset.id : null;
+  switch (a) {
+    case 'co-envoyer': return envoyerCoach(($('co-txt') || {}).value || E.co.texte, false);
+    case 'co-micro': return microCoach();
+    case 'co-micro-annuler': return annulerMicroCoach();
+    case 'co-ok': return deciderCoach(id, 'accept');
+    case 'co-non': return deciderCoach(id, 'refuse');
+    case 'co-relire': return chargerCoach();
+    case 'co-exemple': { E.co.texte = t.textContent; majCoach(); const x = $('co-txt'); if (x) { x.focus(); x.setSelectionRange(x.value.length, x.value.length); } return; }
+    case 'co-renvoyer': { const m = ((E.co.etat && E.co.etat.messages) || []).find(x => x.id === +t.dataset.m); if (m) return envoyerCoach(m.content, m.oral); return; }
+    case 'co-memoire': E.co.memEdit = null; E.co.memAjout = false; return feuilleCoach();
+    case 'co-mem-edit': E.co.memEdit = id; return feuilleCoach();
+    case 'co-mem-annuler': E.co.memEdit = null; E.co.memAjout = false; return feuilleCoach();
+    case 'co-mem-ok': return memoireCoach('corriger', id);
+    case 'co-mem-ajouter': E.co.memAjout = true; feuilleCoach(); { const x = $('co-mem-new'); if (x) x.focus(); } return;
+    case 'co-mem-ajouter-ok': return memoireCoach('ajouter');
+    case 'co-mem-effacer': {
+      const m = ((E.co.etat && E.co.etat.memoire) || []).find(x => x.id === id); if (!m) return;
+      $('feuille-c').innerHTML = `<p>Effacer « ${esc(m.text)} » ? Le coach n’en tiendra plus compte.</p><div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="co-mem-effacer-ok" data-id="${id}">Effacer</button><button type="button" class="btn btn-secondaire btn-large" data-act="co-memoire">Annuler</button></div>`;
+      return;
+    }
+    case 'co-mem-effacer-ok': return memoireCoach('effacer', id);
+    case 'co-effacer':
+      $('feuille-c').innerHTML = '<p>Effacer toute la discussion ? Ce que le coach retient et les séances déjà acceptées restent.</p><div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="co-effacer-ok">Effacer la discussion</button><button type="button" class="btn btn-secondaire btn-large" data-act="co-memoire">Annuler</button></div>';
+      return;
+    case 'co-effacer-ok': return effacerDiscussion();
+    case 'co-seance-suppr':
+      return ouvrirFeuille('Supprimer cette séance ?', `<p>Elle sera retirée de ton historique et de ta charge.</p><div class="actions-col"><button type="button" class="btn btn-danger btn-large" data-act="co-seance-suppr-ok" data-id="${id}">Supprimer</button><button type="button" class="btn btn-secondaire btn-large" data-act="feuille-fermer">Annuler</button></div>`);
+    case 'co-seance-suppr-ok': return supprimerDeclaree(id);
+  }
+}
 
 // ---------- feuille de confirmation (bas d'écran) : croix, Échap, clic extérieur, bouton retour ----------
 const ffond = $('feuille-fond');
@@ -1738,7 +1942,7 @@ async function connecterCompte() {
   PF.demanderPersistance();
   E.gh = client(E.cfg);
   if (githubAvant || autreProfil) { E.etag = null; await store.ecrire('etag', null); }
-  if (autreProfil) { E.snap = null; await store.ecrire('snap', null); }
+  if (autreProfil) { E.snap = null; await store.ecrire('snap', null); annulerMicroCoach(); E.co = CO.etatInitial(); }
   Object.assign(E.gm, { etat: 'inconnu', lu: false, res: '' });
   E.ac = { ...AC.etatInitial(), profils: E.ac.profils };
   E.ecranPlein = null; E.reconnexion = false;
@@ -1872,6 +2076,8 @@ async function effacer() {
   if (garminNatif()) { try { await natifGarmin().effacerSession(); } catch (e) { console.warn('cookies Garmin non effacés', e); } }
   Object.assign(E.gm, { etat: 'inconnu', occupe: false, etape: '', res: '', ok: false, essais: 0, variante: 'mobile', lu: false });
   E.ac = AC.etatInitial();
+  // D97 (relecture) : la discussion, la mémoire et les propositions d'un profil ne survivent jamais à la déconnexion
+  annulerMicroCoach(); E.co = CO.etatInitial(); E.vue = 'jour';
   Object.assign(E.yz, { connecte: false, perdu: false, email: '', file: [], erreur: '' }); E.al.dict = null; E.al.dlg = null; E.yzAl = [];
   C.oublierCles();
   try { localStorage.clear(); } catch (e) { /* stockage indisponible : rien à effacer de plus */ }
@@ -1905,6 +2111,7 @@ async function agir(t) {
   if (a.startsWith('an-')) return agirAnalyse(a, t);
   if (a.startsWith('al-')) return agirAlim(a, t);
   if (a.startsWith('maj-')) return MAJ.agir(a, t);
+  if (a.startsWith('co-')) return agirCoach(a, t);
   if (a === 'yz-ouvrir') return ouvrirEcranPlein('reglages');
   if (a === 'yz-entrer') return entrerYazio();
   if (a === 'yz-sortir') return sortirYazio();
@@ -2038,6 +2245,12 @@ const majRetour = e => {
   const b = $('vue').querySelector('[data-act="rt-env"]'); if (b) b.disabled = !E.retourSaisie.text.trim();
 };
 document.addEventListener('input', majRetour);
+// D97 : champ du coach : saisie gardée sans re-rendu, bouton Envoyer actif dès qu'il y a du texte, hauteur ajustée
+document.addEventListener('input', e => {
+  if (e.target.id !== 'co-txt') return;
+  E.co.texte = e.target.value; ajusterChamp(e.target);
+  const b = document.querySelector('[data-act="co-envoyer"]'); if (b) b.disabled = !E.co.texte.trim() || E.co.envoi;
+});
 document.addEventListener('change', majRetour);
 document.addEventListener('change', e => { const t = e.target.closest('[data-mu]'); if (t) saisieMuscu(t, true); });
 document.addEventListener('input', e => {
@@ -2259,7 +2472,11 @@ async function demarrer() {
   document.addEventListener('visibilitychange', () => {
     if (!E.cfg) return;
     // passage en arrière-plan (MOB-05, en partie) : on tente d'envoyer ce qui attend avant que le téléphone se verrouille
-    if (document.visibilityState === 'hidden') { if (E.actions.some(a => a.etat === 'a_envoyer')) synchroniser(); return; }
+    if (document.visibilityState === 'hidden') {
+      // D97 : le micro du coach ne reste jamais ouvert appli quittée ; rien n'est envoyé
+      if (recCoach) { annulerMicroCoach(); E.co.erreur = 'Enregistrement arrêté (appli quittée) : rien n’a été envoyé.'; }
+      if (E.actions.some(a => a.etat === 'a_envoyer')) synchroniser(); return;
+    }
     reprise();
   });
   addEventListener('pageshow', e => { if (e.persisted) reprise(); });

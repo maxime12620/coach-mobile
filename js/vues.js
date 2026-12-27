@@ -78,8 +78,9 @@ export function ligneHors(x) {
     return `<button type="button" class="ps hors local" data-act="mu-ouvrir" data-u="${esc(x.uid || '')}" title="Saisie muscu en attente"><span class="att"></span><span class="psi">${muIco({ sp: 'm', t: x.t, ty: '' })}</span>` +
       `<span class="pst"><b>${esc(x.t)}</b><small>${x.nex} exercice${x.nex > 1 ? 's' : ''} · <span class="enatt">en attente</span></small></span></button>`;
   }
-  return `<button class="ps hors" data-h="${x.k}" title="${esc(x.t)} · hors plan"><span class="psi">${x.sp === 'r' ? ICO.run : x.sp === 'm' ? muIco({ sp: 'm', t: x.t, ty: '' }) : AUTRE}</span>` +
-    `<span class="pst"><b>${esc(x.t)}</b><small>${actCourt(x)} · hors plan</small></span><span class="okc" title="Faite">✓</span></button>`;
+  const sous = x.decl ? `${actCourt(x)} · ressenti ${esc(x.raw.rpe)}/10` : `${actCourt(x)} · hors plan`;
+  return `<button class="ps hors" data-h="${x.k}" title="${esc(x.t)}${x.decl ? '' : ' · hors plan'}"><span class="psi">${x.sp === 'r' ? ICO.run : x.sp === 'm' ? muIco({ sp: 'm', t: x.t, ty: '' }) : AUTRE}</span>` +
+    `<span class="pst"><b>${esc(x.t)}</b><small>${sous}</small></span><span class="okc" title="Faite">✓</span></button>`;
 }
 
 // ---------- planning : semaine par semaine, tous les jours (vides compris) ----------
@@ -176,6 +177,8 @@ function tuilesJour(M) {
   if (t.sleep) h += tu('Sommeil', t.sleep.duration_s ? fh(t.sleep.duration_s / 3600) : null, '', t.sleep.score != null ? `score ${t.sleep.score}` : '');
   if (t.body_battery != null) h += tu('Body Battery', t.body_battery, '/100', '', jauge(t.body_battery, null, null, 100));
   if (t.acute_load) h += tu('Charge aiguë', Math.round(t.acute_load.value), '', t.acute_load.range_low != null ? `cible ${Math.round(t.acute_load.range_low)}-${Math.round(t.acute_load.range_high)}` : '', jauge(t.acute_load.value, t.acute_load.range_low, t.acute_load.range_high, Math.max(t.acute_load.value, t.acute_load.range_high || 0) * 1.15));
+  // D97 : charge commune de tout sport (durée × ressenti), 7 derniers jours, repère : moyenne des 4 semaines d'avant
+  if (t.srpe) { const c = t.srpe, sans = c.without_rpe_7d ? ` · ${c.without_rpe_7d} sans ressenti` : ''; h += tu('Charge (7 j)', Math.round(c.load_7d), '', (c.weekly_avg_28d ? `moy. 4 sem. ${Math.round(c.weekly_avg_28d)}` : 'durée × ressenti') + sans, c.weekly_avg_28d ? jauge(c.load_7d, null, c.weekly_avg_28d * 1.3, Math.max(c.load_7d, c.weekly_avg_28d * 1.3) * 1.15) : ''); }
   if (t.mechanical_load) { const m = t.mechanical_load; h += tu('Charge osseuse (7 j)', Math.round(m.load_7d), m.max_tolerated ? '/ ' + Math.round(m.max_tolerated) : '', m.max_tolerated ? Math.round(m.load_7d / m.max_tolerated * 100) + ' % du max' : '', jauge(m.load_7d, null, m.max_tolerated, Math.max(m.load_7d, m.max_tolerated || 0) * 1.15)); }
   return h + '</div>';
 }
@@ -281,6 +284,8 @@ export function detail(M, s, ctx) {
   h += '<div class="act">' +
     (s.sp === 'm' && !s.done && !s.saisie ? '<button class="btn btn-principal" data-act="mu-saisir">Saisir cette séance</button>' : '') +
     (mf ? `<button class="btn btn-secondaire" data-act="mu-editer" data-id="${mf.id}">Modifier la saisie</button>` : '') +
+    // D97 (relecture) : séance faite déclarée dans le coach, comptée pour cette séance : la retirer d'ici aussi
+    (s.real && s.real.declared_session_id != null ? `<button class="btn btn-secondaire danger" data-act="co-seance-suppr" data-id="${s.real.declared_session_id}">Supprimer la séance déclarée</button>` : '') +
     (deplacable(M, s) ? '<button class="btn btn-secondaire" data-act="dep">Déplacer</button><button class="btn btn-secondaire" data-act="int">Intervertir</button>' : '') +
     '<button class="btn btn-secondaire" data-act="edit">Intitulé et type</button>' +
     '<button class="btn btn-danger" data-act="suppr" aria-haspopup="dialog">Supprimer</button>' +
@@ -312,7 +317,20 @@ export function carteRessenti(r, act = 'res-edit') {
     (r.comment ? `<p class="ress-com">${esc(r.comment)}</p>` : '') + (r.etat ? `<div class="statut">${pastille(r.etat)}</div>` : '') + '</div>';
 }
 
+// D97 : séance déclarée (tout sport, acceptée dans le coach) : chiffres dits, charge calculée, suppression
+function detailDeclaree(x) {
+  const a = x.raw;
+  const l = [['Ressenti', `${a.rpe}/10`], ['Charge', a.srpe != null ? `${Math.round(a.srpe)} (durée × ressenti)` : ''], ['Heure', a.start_time || ''],
+    ['Contenu', a.content || ''], ['Parties du corps', (a.body_parts || []).join(', ')]].filter(r => r[1]);
+  return `<h3 id="fen-titre">${esc(x.t)}<span class="badge hp2">${esc(a.sport_label)}</span></h3><div class="m">${jl2(x.d)} ${dd(x.d)}</div>` +
+    `<div class="cf"><div><b>${Math.round(x.mn)} min</b>durée</div><div><b>${esc(a.rpe)}/10</b>ressenti</div></div>` +
+    `<dl class="co-dl">${l.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` +
+    '<p class="m">Séance ajoutée depuis la discussion avec le coach.</p>' +
+    `<div class="act"><button class="btn btn-secondaire danger" data-act="co-seance-suppr" data-id="${a.id}">Supprimer cette séance</button></div>`;
+}
+
 export function detailHors(M, x) {
+  if (x.decl) return detailDeclaree(x);
   const a = x.raw;
   let h = `<h3 id="fen-titre">${esc(x.t)}<span class="badge hp2">hors plan</span></h3><div class="m">${jl2(x.d)} ${dd(x.d)}</div><div class="cf">` +
     (x.km >= 0.5 ? `<div><b>${f1(x.km)} km</b>distance</div>` : '') + `<div><b>${Math.round(x.mn)} min</b>durée</div>` +

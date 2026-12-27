@@ -230,13 +230,21 @@ export function construire(snap, pend = [], opts = {}) {
     if (s) { s.saisie = a.id; s.attente = s.attente || a.id; continue; }
     H.push({ id: 'loc-' + a.id, d: p.date, start: '', sp: 'm', type: 'strength', t: lab, km: 0, mn: 0, local: true, attente: a.id, uid: p.uid, nex: (p.exercises || []).length, raw: {} });
   }
+  // D97 : séances déclarées (tout sport, acceptées dans le coach) ; celle qui compte pour une séance prévue est
+  // montrée sur cette séance (réalisé), pas en double
+  const surSeance = new Set(S.map(s => s.real && s.real.declared_session_id).filter(x => x != null));
+  for (const x of snap.declared || []) {
+    if (!x || !x.date || surSeance.has(x.id)) continue;
+    H.push({ id: 'decl-' + x.id, d: x.date, start: x.start_time || '', sp: x.sport === 'running' ? 'r' : x.sport === 'strength' ? 'm' : 'x', type: x.sport,
+      t: x.title || x.sport_label, km: 0, mn: x.duration_min || 0, decl: true, raw: x });
+  }
   H.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : (a.start || '') < (b.start || '') ? -1 : 1));
   // muscu placée avant la course du même jour
   S.forEach(s => { if (s.sp === 'm') { const r = S.filter(x => x.d === s.d && x.sp === 'r'); s.av = r.length > 0 && r.every(x => x.o > s.o); } });
 
   // semaines : du lundi de la première séance (ou du plan) au dimanche de la dernière
   const plan = snap.plan || {};
-  const debuts = [...S.map(s => lundi(s.d)), ...(plan.weeks || []).map(w => lundi(w.week_start))].sort();
+  const debuts = [...S.map(s => lundi(s.d)), ...(plan.weeks || []).map(w => lundi(w.week_start)), ...H.filter(h => h.decl).map(h => lundi(h.d))].sort();
   const W = [];
   if (debuts.length) {
     const premier = debuts[0], dernier = debuts[debuts.length - 1];
